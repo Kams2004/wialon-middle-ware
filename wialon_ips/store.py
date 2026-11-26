@@ -43,7 +43,25 @@ CREATE TABLE IF NOT EXISTS kv (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- activity journal for the monitoring page; a repeated event (same kind, IMEI and
+-- message within a short window) bumps `repeats` and `last_ts` instead of adding a row
+CREATE TABLE IF NOT EXISTS events (
+    id       INTEGER PRIMARY KEY,
+    ts       REAL    NOT NULL,
+    last_ts  REAL    NOT NULL,
+    repeats  INTEGER NOT NULL DEFAULT 1,
+    kind     TEXT    NOT NULL,
+    level    TEXT    NOT NULL,
+    imei     TEXT,
+    message  TEXT    NOT NULL,
+    data     TEXT
+);
+CREATE INDEX IF NOT EXISTS events_last_ts ON events (last_ts);
+CREATE INDEX IF NOT EXISTS events_imei ON events (imei, last_ts);
 """
+
+EVENT_KINDS = ("webhook", "poll", "wialon", "system", "admin")
+EVENT_LEVELS = ("info", "warning", "error")
 
 
 def _encode(pos: Position) -> str:
@@ -154,14 +172,23 @@ class Store:
         self.db.execute("UPDATE messages SET attempts=attempts+1, last_error=? "
                         "WHERE status=? AND imei=?", (reason, PENDING, imei))
 
-    def prune(self, keep_sent_days: int, max_pending_days: int) -> None:
+    def prune(self, keep_sent_days: int, max_pending_days: int, event_days: int = 30) -> dict:
+        """Delete old sent/expired messages and old events; expire pending messages that
+        were never deliverable. Returns {"deleted": n, "events_deleted": n,
+        "expired": {imei: n}}."""
         now = int(time.time())
+        cutoff = now - max_pending_days * 86400
         with self.db:
-            self.db.execute("DELETE FROM messages WHERE status IN (?, ?) AND created_at < ?",
-                            (SENT, EXPIRED, now - keep_sent_days * 86400))
+            expired = dict(self.db.execute(
+                "SELECT imei, count(*) FROM messages WHERE status=? AND created_at < ? GROUP BY imei",
+                (PENDING, cutoff)).fetchall())
+            deleted = self.db.execute("DELETE FROM messages WHERE status IN (?, ?) AND created_at < ?",
+                                      (SENT, EXPIRED, now - keep_sent_days * 86400)).rowcount
             self.db.execute("UPDATE messages SET status=?, last_error='too old, gave up' "
-                            "WHERE status=? AND created_at < ?",
-                            (EXPIRED, PENDING, now - max_pending_days * 86400))
+                            "WHERE status=? AND created_at < ?", (EXPIRED, PENDING, cutoff))
+            events_deleted = self.db.execute("DELETE FROM events WHERE last_ts < ?",
+                                             (now - event_days * 86400,)).rowcount
+        return {"deleted": deleted, "events_deleted": events_deleted, "expired": expired}
 
     def stats(self) -> dict[str, dict[str, int]]:
         out: dict[str, dict[str, int]] = {}
@@ -177,3 +204,120 @@ class Store:
                     "SELECT gps_time, status, last_error FROM messages "
                     "WHERE imei=? AND last_error IS NOT NULL ORDER BY gps_time DESC LIMIT ?",
                     (imei, limit))]
+
+    # ---------- activity journal ----------
+
+    def add_event(self, kind: str, level: str, message: str, imei: str | None = None,
+                  data: dict | None = None, coalesce: float = 0) -> int:
+        """Record an event. With `coalesce` > 0, an identical event (kind, IMEI, message)
+        seen within that many seconds is counted on the existing row instead."""
+        now = time.time()
+        payload = json.dumps(data, default=str) if data is not None else None
+        if coalesce > 0:
+            row = self.db.execute(
+                "SELECT id FROM events WHERE kind=? AND imei IS ? AND message=? AND last_ts > ? "
+                "ORDER BY last_ts DESC LIMIT 1", (kind, imei, message, now - coalesce)).fetchone()
+            if row:
+                self.db.execute("UPDATE events SET repeats=repeats+1, last_ts=?, level=?, "
+                                "data=coalesce(?, data) WHERE id=?", (now, level, payload, row[0]))
+                return row[0]
+        return self.db.execute(
+            "INSERT INTO events(ts, last_ts, kind, level, imei, message, data) VALUES(?,?,?,?,?,?,?)",
+            (now, now, kind, level, imei, message, payload)).lastrowid
+
+    def events(self, limit: int = 100, before: tuple[float, int] | None = None,
+               kinds: list[str] | None = None, levels: list[str] | None = None,
+               imei: str | None = None, q: str | None = None) -> list[dict]:
+        """Newest first (by last occurrence). `before` = (last_ts, id) of the last row seen."""
+        where, args = [], []
+        if before:
+            where.append("(last_ts < ? OR (last_ts = ? AND id < ?))")
+            args += [before[0], before[0], before[1]]
+        if kinds:
+            where.append(f"kind IN ({','.join('?' * len(kinds))})")
+            args += kinds
+        if levels:
+            where.append(f"level IN ({','.join('?' * len(levels))})")
+            args += levels
+        if imei:   # its own events, and pushes that carried it among other Tags
+            where.append("(imei = ? OR (imei IS NULL AND data LIKE ?))")
+            args += [imei, f'%"{imei}"%']
+        if q:
+            where.append("(message LIKE ? OR imei LIKE ? OR data LIKE ?)")
+            args += [f"%{q}%"] * 3
+        sql = ("SELECT id, ts, last_ts, repeats, kind, level, imei, message, data FROM events"
+               + (" WHERE " + " AND ".join(where) if where else "")
+               + " ORDER BY last_ts DESC, id DESC LIMIT ?")
+        return [{"id": i, "ts": t, "last_ts": lt, "repeats": r, "kind": k, "level": lv,
+                 "imei": im, "message": m, "data": json.loads(d) if d else None}
+                for i, t, lt, r, k, lv, im, m, d in self.db.execute(sql, (*args, limit))]
+
+    def event_counts(self, since: float) -> dict[str, int]:
+        return dict(self.db.execute(
+            "SELECT level, sum(repeats) FROM events WHERE last_ts >= ? GROUP BY level", (since,)))
+
+    def last_event_ts(self, kind: str | None = None) -> float | None:
+        sql, args = "SELECT max(last_ts) FROM events", ()
+        if kind:
+            sql, args = sql + " WHERE kind=?", (kind,)
+        return self.db.execute(sql, args).fetchone()[0]
+
+    # ---------- monitoring queries ----------
+
+    def last_wialon_outcome(self) -> dict[str, str]:
+        """Per IMEI, the message of its newest Wialon event (survives restarts)."""
+        return {imei: msg for imei, msg, _ in self.db.execute(
+            "SELECT imei, message, max(last_ts) FROM events "
+            "WHERE kind='wialon' AND imei IS NOT NULL GROUP BY imei")}
+
+    def device_summary(self, since: int) -> dict[str, dict]:
+        """Per IMEI: message counts by status, points received/sent since `since`, and the
+        time of the last received and last delivered point."""
+        out: dict[str, dict] = {}
+        for (imei, last_rx, last_tx, rx, tx, pend, sent, rej, exp) in self.db.execute(
+                "SELECT imei, max(created_at), max(sent_at), sum(created_at >= ?), "
+                "sum(coalesce(sent_at, 0) >= ?), sum(status='pending'), sum(status='sent'), "
+                "sum(status='rejected'), sum(status='expired') FROM messages GROUP BY imei",
+                (since, since)):
+            out[imei] = {"last_received_at": last_rx, "last_sent_at": last_tx,
+                         "received_recent": rx, "sent_recent": tx,
+                         "pending": pend, "sent": sent, "rejected": rej, "expired": exp}
+        return out
+
+    def last_positions(self) -> dict[str, dict]:
+        """The newest stored position of every IMEI."""
+        rows = self.db.execute(
+            "SELECT m.imei, m.payload, m.status FROM messages m JOIN "
+            "(SELECT imei, max(gps_time) g FROM messages GROUP BY imei) x "
+            "ON m.imei = x.imei AND m.gps_time = x.g")
+        return {imei: _point(payload, status) for imei, payload, status in rows}
+
+    def track(self, imei: str, since: int, limit: int = 5000) -> list[dict]:
+        """Stored positions of one IMEI since `since`, oldest first, thinned to `limit`."""
+        rows = self.db.execute(
+            "SELECT payload, status FROM messages WHERE imei=? AND gps_time >= ? ORDER BY gps_time",
+            (imei, since)).fetchall()
+        if len(rows) > limit:
+            step = len(rows) / limit
+            rows = [rows[int(i * step)] for i in range(limit - 1)] + [rows[-1]]
+        return [_point(p, s) for p, s in rows]
+
+    def throughput(self, since: int, bucket: int) -> list[dict]:
+        """Points received and delivered per time bucket since `since`."""
+        series: dict[int, dict] = {}
+        for col, key in (("created_at", "received"), ("sent_at", "sent")):
+            for b, n in self.db.execute(
+                    f"SELECT ({col} / ?) * ?, count(*) FROM messages WHERE {col} >= ? GROUP BY 1",
+                    (bucket, bucket, since)):
+                series.setdefault(b, {"t": b, "received": 0, "sent": 0})[key] = n
+        start = since // bucket * bucket
+        return [series.get(t, {"t": t, "received": 0, "sent": 0})
+                for t in range(start, int(time.time()) + 1, bucket)]
+
+
+def _point(payload: str, status: str) -> dict:
+    d = json.loads(payload)
+    p = d.get("params") or {}
+    return {"t": d["time"], "lat": d.get("lat"), "lon": d.get("lon"), "speed": d.get("speed"),
+            "course": d.get("course"), "status": status, "pos_type": p.get("pos_type"),
+            "confidence": p.get("confidence"), "battery": p.get("battery")}

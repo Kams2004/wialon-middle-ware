@@ -119,6 +119,8 @@ class BridgeConfig:
     max_backoff: float = 300
     keep_sent_days: int = 7
     max_pending_days: int = 30
+    event_days: int = 30               # how long the activity journal is kept
+    heartbeat_interval: float = 60     # lets the next start see how long the service was down
 
 
 class JimiBridge:
@@ -144,6 +146,39 @@ class JimiBridge:
         self._warned_unknown: set[str] = set()
         # hybrid: set once Jimi pushes one of our Tags; persisted across restarts
         self.webhook_live_since: str | None = (store.get_json("webhook_live") or {}).get("since")
+        self.started_at: datetime | None = None
+        self._last_heartbeat = 0.0
+
+    # ---------- activity journal ----------
+
+    def event(self, kind: str, level: str, message: str, imei: str | None = None,
+              data: dict | None = None, coalesce: float = 0) -> None:
+        """Record an activity for the monitoring page. Never lets a journal problem
+        disturb receiving or sending."""
+        try:
+            self.store.add_event(kind, level, message, imei, data, coalesce)
+        except Exception:
+            log.exception("could not record event %r", message)
+
+    def _heartbeat(self, clean_stop: bool = False) -> None:
+        if clean_stop or time.time() - self._last_heartbeat >= self.cfg.heartbeat_interval:
+            self._last_heartbeat = time.time()
+            self.store.set_json("heartbeat", {"at": self._last_heartbeat, "clean_stop": clean_stop})
+
+    def _note_downtime(self) -> None:
+        """At start-up: record how long the service was not running."""
+        hb = self.store.get_json("heartbeat")
+        if not hb or "at" not in hb:
+            return
+        gap = time.time() - hb["at"]
+        if gap < max(3 * self.cfg.heartbeat_interval, 120):
+            return
+        since = datetime.fromtimestamp(hb["at"], timezone.utc)
+        how = "was stopped" if hb.get("clean_stop") else "stopped unexpectedly (crash, kill or reboot)"
+        self.event("system", "error",
+                   f"Service {how} at {since:%Y-%m-%d %H:%M} UTC and was down for {_duration(gap)}; "
+                   "Jimi pushes during that time were not received",
+                   data={"down_since": since.isoformat(), "seconds": round(gap)})
 
     @property
     def mode(self) -> str:
@@ -164,6 +199,8 @@ class JimiBridge:
             return
         self.webhook_live_since = datetime.now(timezone.utc).isoformat()
         self.store.set_json("webhook_live", {"since": self.webhook_live_since, "first_imei": known[0]})
+        self.event("system", "warning", "Jimi webhook is live: polling the Jimi API is switched off",
+                   known[0])
         log.warning("Jimi webhook is live (first push for our Tag %s): polling the Jimi API is "
                     "now switched off", known[0])
 
@@ -171,20 +208,44 @@ class JimiBridge:
         added = self.store.allow([imei], source) > 0
         self._warned_unknown.discard(imei)
         self._wake.set()
+        if added:
+            self.event("admin", "info", "Added to the allowlist: its positions will be sent to Wialon",
+                       imei, {"source": source})
         return added
+
+    def disallow_imei(self, imei: str) -> bool:
+        removed = self.store.disallow(imei)
+        if removed:
+            self.event("admin", "warning", "Removed from the allowlist: no longer sent to Wialon", imei)
+        return removed
+
+    def labels(self) -> dict[str, str]:
+        return self.store.get_json("labels") or {}
+
+    def set_label(self, imei: str, label: str) -> None:
+        labels = self.labels()
+        old = labels.get(imei, "")
+        if label:
+            labels[imei] = label
+        else:
+            labels.pop(imei, None)
+        self.store.set_json("labels", labels)
+        self.event("admin", "info", f"Renamed from {old!r} to {label!r}" if old else f"Named {label!r}",
+                   imei)
 
     def reset_webhook_live(self) -> None:
         """Hybrid: resume polling (e.g. if Jimi stopped pushing)."""
         self.webhook_live_since = None
         self.store.set_json("webhook_live", {})
         self._poll_now.set()
+        self.event("admin", "warning", "Polling the Jimi API resumed")
 
     def _state(self, imei: str) -> DeviceState:
         return self.devices.setdefault(imei, DeviceState(imei))
 
     # ---------- webhook ----------
 
-    def ingest(self, records: list) -> dict:
+    def ingest(self, records: list, sender: str | None = None) -> dict:
         """Validate and store pushed records. Returns counts; never talks to Wialon."""
         now = datetime.now(timezone.utc)
         by_imei: dict[str, list[Position]] = {}
@@ -211,6 +272,8 @@ class JimiBridge:
         for imei, positions in by_imei.items():
             if not self.store.is_allowed(imei) and imei not in self._warned_unknown:
                 self._warned_unknown.add(imei)
+                self.event("webhook", "warning", "Push for an IMEI that is not on the allowlist: "
+                           "kept but not sent to Wialon", imei, coalesce=86400)
                 log.warning("push for IMEI %s, which is not on the allowlist: kept but NOT sent "
                             "to Wialon (add it with scripts/allow-imei.sh if it is one of our Tags)",
                             imei)
@@ -230,6 +293,12 @@ class JimiBridge:
             self.webhook[k] += result[k]
         self.recent_pushes.appendleft({"at": now, **result, "errors": invalid[:10],
                                        "imeis": sorted(by_imei)[:50]})
+        per_imei = {i: len(v) for i, v in sorted(by_imei.items())}
+        self.event("webhook", "warning" if invalid else "info",
+                   f"Jimi push: {len(records)} point(s), {accepted} new, "
+                   f"{result['duplicates']} duplicate, {len(invalid)} invalid",
+                   next(iter(per_imei)) if len(per_imei) == 1 else None,
+                   {"from": sender, "tags": per_imei, "errors": invalid[:10]})
         if invalid:
             log.warning("webhook: %d invalid record(s), e.g. %s", len(invalid), invalid[:3])
         log.info("webhook: %d received, %d new, %d duplicate, %d invalid",
@@ -248,11 +317,23 @@ class JimiBridge:
             "invalid": 0, "imeis": [], "errors": [],
             "unrecognized": {"from": sender, "content_type": content_type,
                              "body": body[:1000].decode(errors="replace")}})
+        self.event("webhook", "warning", "Request without positions answered 'success' "
+                   "(Jimi verification or unknown format)",
+                   data={"from": sender, "content_type": content_type,
+                         "body": body[:500].decode(errors="replace")})
 
     def housekeeping(self) -> None:
+        self._heartbeat()
         if time.time() - self._last_prune > 86400:
-            self.store.prune(self.cfg.keep_sent_days, self.cfg.max_pending_days)
+            r = self.store.prune(self.cfg.keep_sent_days, self.cfg.max_pending_days,
+                                 self.cfg.event_days)
             self._last_prune = time.time()
+            for imei, n in r["expired"].items():
+                self.event("wialon", "error", f"{n} point(s) never delivered after "
+                           f"{self.cfg.max_pending_days} days: given up", imei)
+            if r["deleted"] or r["events_deleted"]:
+                self.event("system", "info", f"Housekeeping: removed {r['deleted']} old delivered "
+                           f"point(s) and {r['events_deleted']} old event(s)")
 
     # ---------- polling ----------
 
@@ -263,6 +344,7 @@ class JimiBridge:
         new_tags = self.store.allow([l["imei"] for l in locations if l.get("imei")], "jimi")
         if new_tags:
             log.info("%d Tag(s) from the Jimi account added to the allowlist", new_tags)
+            self.event("admin", "info", f"{new_tags} Tag(s) from the Jimi account added to the allowlist")
         queued = 0
         for loc in locations:
             imei = loc.get("imei")
@@ -273,8 +355,14 @@ class JimiBridge:
             except Exception as e:  # one device must never stop the others
                 log.exception("[%s] sync failed", imei)
                 self._state(imei).last_error = f"jimi sync: {e}"
+                self.event("poll", "error", f"Jimi sync failed: {e}", imei, coalesce=3600)
         self.last_poll_ok_at = datetime.now(timezone.utc)
         self.last_poll_error = None
+        if queued:
+            self.event("poll", "info", f"Polled the Jimi API: {len(locations)} Tag(s), "
+                       f"{queued} new point(s)")
+        else:
+            self.event("poll", "info", "Polled the Jimi API: no new points", coalesce=3600)
 
         if queued:
             self._wake.set()
@@ -313,6 +401,7 @@ class JimiBridge:
         except JimiError as e:
             track_ok = False
             log.warning("[%s] track history unavailable (%s); sending latest point only", imei, e)
+            self.event("poll", "warning", f"Jimi track history unavailable: {e}", imei, coalesce=3600)
 
         # latest first: it carries battery/status, and for the same timestamp the
         # first stored record wins (the track copy of that point is then ignored)
@@ -347,6 +436,7 @@ class JimiBridge:
                 delay = min(self.cfg.poll_interval, 30 * 2 ** min(self._poll_failures, 5))
                 log.error("jimi poll failed (%d in a row): %s; next try in %.0fs",
                           self._poll_failures, e, delay)
+                self.event("poll", "error", f"Jimi API poll failed: {e}", coalesce=3600)
             self._poll_now.clear()
             try:
                 await asyncio.wait_for(self._poll_now.wait(), delay)
@@ -360,22 +450,37 @@ class JimiBridge:
 
     async def drain(self, imei: str) -> None:
         st = self._state(imei)
+        was = st.unit
+        sent: list[datetime] = []
+        try:
+            await self._drain(imei, st, sent)
+        finally:
+            if sent:
+                if was in ("not_in_wialon", "network_error"):
+                    self.event("wialon", "info", "Wialon accepts this Tag again", imei)
+                self.event("wialon", "info", f"Delivered {len(sent)} point(s) to Wialon", imei,
+                           {"first": min(sent).isoformat(), "last": max(sent).isoformat()})
+
+    async def _drain(self, imei: str, st: DeviceState, sent: list[datetime]) -> None:
         conn = self.gateway.device(imei)
         while batch := self.store.pending(imei, self.cfg.batch_size):
             ids = [i for i, _ in batch]
             try:
                 if len(batch) == 1:
-                    await self._send_single(conn, *batch[0])
+                    if await self._send_single(conn, *batch[0]):
+                        sent.append(batch[0][1].time)
                 else:
                     resp = await conn.transmit(protocol.black_box([p for _, p in batch]))
                     if resp.ok and int(resp.code) == len(batch):
                         self.store.mark_sent(ids)
+                        sent += [p.time for _, p in batch]
                     else:
                         # partial or refused black box: isolate the bad message(s)
                         log.warning("[%s] black box answer %s for %d msgs, sending one by one",
                                     imei, resp.meaning, len(batch))
                         for msg_id, pos in batch:
-                            await self._send_single(conn, msg_id, pos)
+                            if await self._send_single(conn, msg_id, pos):
+                                sent.append(pos.time)
             except IPSLoginError as e:
                 self.store.note_failure(imei, str(e))
                 if st.unit != "not_in_wialon":
@@ -383,6 +488,10 @@ class JimiBridge:
                                 "data is kept and will be sent once it exists", imei, e)
                 st.unit, st.last_error = "not_in_wialon", str(e)
                 st.next_attempt = time.monotonic() + self.cfg.unit_retry
+                self.event("wialon", "error", "Wialon refused the login: no Wialon IPS unit with "
+                           "this unique ID (or wrong password); points are kept", imei,
+                           {"answer": str(e), "pending": self.store.stats().get(imei, {}).get("pending")},
+                           coalesce=6 * 3600)
                 return
             except (IPSNetworkError, ValueError) as e:
                 self.store.note_failure(imei, f"network: {e}")
@@ -391,20 +500,25 @@ class JimiBridge:
                 st.unit, st.last_error = "network_error", str(e)
                 st.next_attempt = time.monotonic() + st.backoff
                 log.warning("[%s] Wialon unreachable (%s), retry in %.0fs", imei, e, st.backoff)
+                self.event("wialon", "warning", "Wialon IPS server unreachable; will retry", imei,
+                           {"error": str(e)}, coalesce=3600)
                 return
             if st.unit != "ok":
                 log.info("[%s] delivering to Wialon", imei)
             st.unit, st.backoff, st.last_error = "ok", 0.0, None
             st.last_sent_at = datetime.now(timezone.utc)
 
-    async def _send_single(self, conn, msg_id: int, pos: Position) -> None:
+    async def _send_single(self, conn, msg_id: int, pos: Position) -> bool:
         resp = await conn.transmit(protocol.data(pos))
         if resp.ok:
             self.store.mark_sent([msg_id])
-        else:
-            log.warning("[%s] Wialon refused message at %s: %s",
-                        conn.imei, pos.time.isoformat(), resp.meaning)
-            self.store.mark_rejected(msg_id, f"wialon: {resp.meaning}")
+            return True
+        log.warning("[%s] Wialon refused message at %s: %s",
+                    conn.imei, pos.time.isoformat(), resp.meaning)
+        self.store.mark_rejected(msg_id, f"wialon: {resp.meaning}")
+        self.event("wialon", "warning", f"Wialon refused a point: {resp.meaning}", conn.imei,
+                   {"gps_time": pos.time.isoformat()}, coalesce=3600)
+        return False
 
     async def send_pending(self) -> None:
         now = time.monotonic()
@@ -415,6 +529,7 @@ class JimiBridge:
             if isinstance(r, Exception):
                 log.error("[%s] unexpected send error: %r", imei, r)
                 self._state(imei).last_error = repr(r)
+                self.event("wialon", "error", f"Unexpected send error: {r!r}", imei, coalesce=3600)
 
     async def _send_loop(self) -> None:
         while True:
@@ -432,6 +547,14 @@ class JimiBridge:
     # ---------- lifecycle / status ----------
 
     def start(self) -> None:
+        self.started_at = datetime.now(timezone.utc)
+        try:
+            self._note_downtime()
+            self._heartbeat()
+        except Exception:
+            log.exception("could not read the heartbeat")
+        self.event("system", "info", f"Bridge started ({self.mode} mode, "
+                   f"polling {'on' if self.polling_active else 'off'})")
         self._tasks = [asyncio.create_task(self._send_loop(), name="wialon-send")]
         if self.jimi:
             self._tasks.append(asyncio.create_task(self._poll_loop(), name="jimi-poll"))
@@ -441,6 +564,11 @@ class JimiBridge:
             t.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks = []
+        self.event("system", "warning", "Bridge stopped")
+        try:
+            self._heartbeat(clean_stop=True)
+        except Exception:
+            log.exception("could not write the heartbeat")
 
     def status(self) -> dict:
         counts = self.store.stats()
@@ -464,3 +592,12 @@ class JimiBridge:
                 "last_error": self._state(i).last_error,
             } for i in imeis],
         }
+
+
+def _duration(seconds: float) -> str:
+    seconds = int(seconds)
+    d, rem = divmod(seconds, 86400)
+    h, rem = divmod(rem, 3600)
+    m = rem // 60
+    parts = [f"{d}d"] * bool(d) + [f"{h}h"] * bool(h) + [f"{m}min"] * bool(m and not d)
+    return " ".join(parts) or f"{seconds}s"

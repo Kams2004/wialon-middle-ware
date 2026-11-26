@@ -54,6 +54,27 @@ cp .env.example .env && nano .env   # fill in credentials + API_KEY (openssl ran
 - Run **one** instance per Jimi account. Two copies would compete for the Jimi token and send everything twice.
 - Outgoing access needed: `eu-open.tracksolidpro.com:443`, `hst-api.wialon.com:443`, `193.193.165.165:20332`.
 
+## Monitoring page (`/monitor`)
+
+A dashboard served by the bridge itself: a live OpenStreetMap map of every Tag (colored by
+whether Wialon accepts it), each Tag's track, what was received from Jimi and delivered to Wialon,
+the queue, Wialon's units, and an **activity journal** of everything the bridge did: every Jimi push
+(sender, points per Tag, invalid records), polls, Wialon logins and deliveries, refused logins,
+network errors, allowlist and name changes, start/stop, and how long the service was down after
+a restart. From the page you can name Tags, add/remove them from the allowlist and resume polling.
+
+The page itself holds no data; its API calls need the `API_KEY` (asked once, kept in the browser).
+The service only listens on the VPS, so open it through an SSH tunnel from your computer:
+
+```bash
+ssh -N -L 8000:127.0.0.1:8000 <user>@<vps>      # keep this running
+# then browse to http://localhost:8000/monitor
+```
+
+History kept: delivered points `BRIDGE_KEEP_SENT_DAYS` (30), undelivered points 30 days,
+journal `BRIDGE_EVENT_DAYS` (30). Map tiles come from openstreetmap.org and the map library
+(Leaflet) from unpkg.com, so the browser needs internet access.
+
 ## Local development
 
 ```bash

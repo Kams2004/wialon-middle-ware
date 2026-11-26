@@ -15,9 +15,11 @@ from urllib.parse import parse_qs
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from wialon_ips import monitor
 from wialon_ips.bridge import BridgeConfig, JimiBridge
 from wialon_ips.client import IPSError, IPSGateway
 from wialon_ips.jimi import JimiClient
@@ -57,6 +59,8 @@ class Settings(BaseSettings):
     bridge_poll_interval: float = 180
     bridge_backfill_hours: float = 24
     bridge_overlap_minutes: float = 120
+    bridge_keep_sent_days: int = 30  # delivered points kept for the monitoring map
+    bridge_event_days: int = 30      # activity journal retention
 
     @property
     def bridge_enabled(self) -> bool:
@@ -89,7 +93,9 @@ def _build_bridge() -> JimiBridge:
     return JimiBridge(jimi, gateway, store, BridgeConfig(
         poll_interval=settings.bridge_poll_interval,
         backfill_hours=settings.bridge_backfill_hours,
-        overlap_minutes=settings.bridge_overlap_minutes), mode=settings.jimi_mode)
+        overlap_minutes=settings.bridge_overlap_minutes,
+        keep_sent_days=settings.bridge_keep_sent_days,
+        event_days=settings.bridge_event_days), mode=settings.jimi_mode)
 
 
 @asynccontextmanager
@@ -113,7 +119,9 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="Wialon IPS middleware", lifespan=lifespan)
 
-OPEN_PATHS = {"/health", "/docs", "/openapi.json"}
+# the monitoring page and its assets hold no data: its /monitor/api calls need the key
+OPEN_PATHS = {"/health", "/docs", "/openapi.json", "/monitor"}
+OPEN_PREFIXES = ("/monitor/static/",)
 WEBHOOK_PATH = "/api/v1/tag/data/push"
 
 
@@ -121,7 +129,8 @@ WEBHOOK_PATH = "/api/v1/tag/data/push"
 async def require_api_key(request: Request, call_next):
     # the Jimi webhook cannot send our API key; it has its own optional token
     path = request.url.path.rstrip("/")
-    if settings.api_key and path not in OPEN_PATHS and not path.endswith(WEBHOOK_PATH):
+    if (settings.api_key and path not in OPEN_PATHS and not path.startswith(OPEN_PREFIXES)
+            and not path.endswith(WEBHOOK_PATH)):
         given = request.headers.get("x-api-key", "")
         if not secrets.compare_digest(given.encode(), settings.api_key.encode()):
             return JSONResponse({"detail": "missing or invalid X-API-Key"}, status_code=401)
@@ -240,12 +249,17 @@ async def jimi_tag_push(request: Request, token: str | None = None):
     if settings.webhook_token:
         given = token or request.query_params.get("token", "")
         if not secrets.compare_digest(given.encode(), settings.webhook_token.encode()):
-            log.warning("push with missing/wrong token from %s", request.client.host if request.client else "?")
+            sender = request.client.host if request.client else "?"
+            log.warning("push with missing/wrong token from %s", sender)
+            bridge.event("webhook", "warning", "Push refused: missing or wrong webhook token",
+                         data={"from": sender}, coalesce=3600)
             return _webhook_reply(401, "unauthorized")
 
     body = await request.body()
     if len(body) > settings.webhook_max_body:
         log.error("push of %d bytes refused (limit %d)", len(body), settings.webhook_max_body)
+        bridge.event("webhook", "error", f"Push of {len(body)} bytes refused (limit "
+                     f"{settings.webhook_max_body})", coalesce=3600)
         return _webhook_reply(413, "payload too large")
     sender = request.client.host if request.client else "?"
     records = _records(_parse_body(body, request.headers.get("content-type", "")))
@@ -254,9 +268,10 @@ async def jimi_tag_push(request: Request, token: str | None = None):
         bridge.note_unrecognized(sender, request.headers.get("content-type", ""), body)
         return _webhook_reply(200, "success")
     try:
-        bridge.ingest(records)
-    except Exception:
+        bridge.ingest(records, sender)
+    except Exception as e:
         log.exception("could not store push (%d records)", len(records))
+        bridge.event("webhook", "error", f"Could not store a push of {len(records)} point(s): {e}")
         return _webhook_reply(500, "storage error")
     return _webhook_reply(200, "success")
 
@@ -321,7 +336,7 @@ async def bridge_allow(imei: str):
 
 @app.delete("/bridge/allowed/{imei}")
 async def bridge_disallow(imei: str):
-    removed = _require_bridge().store.disallow(imei)
+    removed = _require_bridge().disallow_imei(imei)
     return {"imei": imei, "status": "removed" if removed else "was not allowed"}
 
 
@@ -395,3 +410,12 @@ async def register_unit(r: UnitRegistration):
     except WialonAPIError as e:
         raise HTTPException(502, str(e))
     return {"unit_id": unit_id, "imei": r.imei}
+
+
+# ---------- monitoring page ----------
+
+app.include_router(monitor.build_router(
+    lambda: bridge, lambda: api,
+    {"wialon_ips": f"{settings.wialon_ips_host}:{settings.wialon_ips_port}",
+     "webhook_path": WEBHOOK_PATH}))
+app.mount("/monitor/static", StaticFiles(directory=monitor.STATIC_DIR), name="monitor-static")

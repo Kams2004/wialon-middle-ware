@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tag Bridge · Monitor</title>
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23257de0'/%3E%3Cpath d='M9 17l5 5 9-12' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<link rel="stylesheet" href="/monitor/static/style.css">
+<script>
+  // apply the saved theme before first paint
+  (function () { var t = localStorage.getItem("monitor.theme"); if (t) document.documentElement.dataset.theme = t; })();
+</script>
+</head>
+<body>
+
+<!-- ============ login ============ -->
+<div id="login" class="login" hidden>
+  <form class="login-card" id="login-form" autocomplete="off">
+    <div class="brand brand-lg"><span class="brand-mark" aria-hidden="true"></span>Tag Bridge</div>
+    <h1>Monitoring</h1>
+    <p class="muted">Enter the bridge's <code>API_KEY</code> (from <code>.env</code> on the server).</p>
+    <label class="field">
+      <span>API key</span>
+      <input id="login-key" type="password" required autofocus spellcheck="false">
+    </label>
+    <label class="check"><input id="login-remember" type="checkbox" checked> Remember on this device</label>
+    <p id="login-error" class="login-error" role="alert"></p>
+    <button class="btn btn-primary" type="submit">Open dashboard</button>
+  </form>
+</div>
+
+<!-- ============ app ============ -->
+<div id="app" class="app" hidden>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Tag Bridge <span class="brand-sub">Jimi → Wialon</span></div>
+    <div id="health" class="health" aria-live="polite"></div>
+    <div class="topbar-meta" id="topbar-meta"></div>
+    <div class="topbar-actions">
+      <span class="live" id="live" title="Refreshes every 15 seconds"><span class="live-dot"></span><span id="live-text">Live</span></span>
+      <button class="icon-btn" id="refresh" title="Refresh now" aria-label="Refresh now">
+        <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button>
+      <button class="icon-btn" id="theme" title="Switch light / dark" aria-label="Switch light or dark theme">
+        <svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
+      <button class="icon-btn" id="logout" title="Forget the API key" aria-label="Forget the API key">
+        <svg viewBox="0 0 24 24"><path d="M15 17l5-5-5-5M20 12H9M12 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7"/></svg></button>
+    </div>
+  </header>
+
+  <main class="main">
+    <section class="kpis" id="kpis" aria-label="Key figures"></section>
+
+    <section class="grid-top">
+      <div class="card map-card">
+        <div class="card-head">
+          <div>
+            <h2 id="map-title">Live map</h2>
+            <p class="card-sub" id="map-sub">Last known position of every Tag</p>
+          </div>
+          <div class="seg" id="track-range" hidden role="group" aria-label="Track period">
+            <button data-h="6">6 h</button><button data-h="24" class="on">24 h</button>
+            <button data-h="168">7 d</button><button data-h="720">30 d</button>
+          </div>
+        </div>
+        <div id="map" class="map" role="region" aria-label="Map"></div>
+        <div class="map-legend" id="map-legend"></div>
+      </div>
+
+      <div class="card side-card">
+        <div class="card-head tabs-head">
+          <div class="tabs" role="tablist">
+            <button role="tab" class="tab on" data-tab="tags" aria-selected="true">Tags <span class="count" id="tags-count"></span></button>
+            <button role="tab" class="tab" data-tab="units" aria-selected="false">Wialon units <span class="count" id="units-count"></span></button>
+          </div>
+        </div>
+        <div class="tab-panel" id="panel-tags">
+          <div class="toolbar">
+            <input class="search" id="tag-search" type="search" placeholder="Search name or IMEI" aria-label="Search Tags">
+            <select id="tag-filter" aria-label="Filter Tags">
+              <option value="all">All</option>
+              <option value="ours">Our Tags</option>
+              <option value="problems">Needs attention</option>
+              <option value="active">Active 24 h</option>
+            </select>
+          </div>
+          <ul class="tag-list" id="tag-list"></ul>
+        </div>
+        <div class="tab-panel" id="panel-units" hidden>
+          <p class="panel-note" id="units-note">Units visible to the bridge's Wialon token, by last message.</p>
+          <ul class="unit-list" id="unit-list"></ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="grid-bottom">
+      <div class="card activity-card">
+        <div class="card-head">
+          <div>
+            <h2>Activity</h2>
+            <p class="card-sub">Everything the bridge received, sent and decided</p>
+          </div>
+        </div>
+        <div class="toolbar wrap">
+          <div class="chips" id="kind-chips" role="group" aria-label="Event type">
+            <button class="chip on" data-kind="">All</button>
+            <button class="chip" data-kind="webhook">Jimi pushes</button>
+            <button class="chip" data-kind="poll">Jimi polling</button>
+            <button class="chip" data-kind="wialon">Wialon</button>
+            <button class="chip" data-kind="system">System</button>
+            <button class="chip" data-kind="admin">Admin</button>
+          </div>
+          <select id="level-filter" aria-label="Severity">
+            <option value="">All severities</option>
+            <option value="warning,error">Warnings &amp; errors</option>
+            <option value="error">Errors only</option>
+          </select>
+          <input class="search" id="event-search" type="search" placeholder="Search activity" aria-label="Search activity">
+        </div>
+        <div class="filter-note" id="event-tag-filter" hidden></div>
+        <ol class="timeline" id="timeline" aria-live="off"></ol>
+        <div class="timeline-foot">
+          <button class="btn btn-ghost" id="more-events" hidden>Load older activity</button>
+          <span class="muted small" id="events-end" hidden>Start of the journal</span>
+        </div>
+      </div>
+
+      <div class="stack">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Throughput</h2>
+              <p class="card-sub">Points per <span id="tp-bucket">hour</span></p>
+            </div>
+            <div class="seg" id="tp-range" role="group" aria-label="Throughput period">
+              <button data-h="24" class="on">24 h</button><button data-h="168">7 d</button><button data-h="720">30 d</button>
+            </div>
+          </div>
+          <div class="legend" id="tp-legend"></div>
+          <div class="chart" id="tp-chart"></div>
+          <details class="table-view"><summary>Show as table</summary><div id="tp-table"></div></details>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><div><h2>Service</h2><p class="card-sub">Configuration and connections</p></div></div>
+          <dl class="facts" id="facts"></dl>
+          <div class="service-actions" id="service-actions"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- tag detail drawer -->
+  <aside class="drawer" id="drawer" aria-label="Tag details" hidden>
+    <div class="drawer-head">
+      <div>
+        <div class="drawer-eyebrow" id="d-imei"></div>
+        <h2 id="d-title"></h2>
+        <div id="d-status"></div>
+      </div>
+      <button class="icon-btn" id="d-close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div class="drawer-body">
+      <div class="d-stats" id="d-stats"></div>
+      <div class="d-advice" id="d-advice"></div>
+      <h3>Last position</h3>
+      <dl class="facts" id="d-pos"></dl>
+      <h3>Name</h3>
+      <form class="inline-form" id="d-label-form">
+        <input id="d-label" maxlength="80" placeholder="e.g. BA-CH 152635 BGFI" aria-label="Tag name">
+        <button class="btn" type="submit">Save</button>
+      </form>
+      <h3>Allowlist</h3>
+      <div id="d-allow"></div>
+      <h3>Activity of this Tag</h3>
+      <ol class="timeline compact" id="d-events"></ol>
+    </div>
+  </aside>
+  <div class="toast" id="toast" role="status" hidden></div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script src="/monitor/static/app.js"></script>
+</body>
+</html>
