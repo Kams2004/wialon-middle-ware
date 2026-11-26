@@ -266,3 +266,27 @@ def test_network_outage_keeps_data_and_backs_off(tmp_path):
         assert store2.stats()["A"] == {SENT: 1}
         await gw2.stop(); server.close()
     asyncio.run(run())
+
+
+def test_client_errors_are_not_retried_and_fall_back_to_a_new_token(tmp_path):
+    async def run():
+        calls = []
+
+        def handler(request):
+            m = parse_qs(request.content.decode())["method"][0]
+            calls.append(m)
+            if m == "jimi.oauth.token.refresh":
+                return httpx.Response(401)
+            if m == "jimi.oauth.token.get":
+                return httpx.Response(200, json={"code": 0, "result": {
+                    "accessToken": "new", "refreshToken": "r", "expiresIn": "7200"}})
+            return httpx.Response(200, json={"code": 0, "result": []})
+        store = Store(str(tmp_path / "db"))
+        store.set_json("jimi_token", {"access": "old", "refresh": "stale", "expires_at": 0})
+        client = JimiClient("key", "secret", "acc", "pwmd5", base_url="https://jimi.test/route/rest",
+                            token_store=store, transport=httpx.MockTransport(handler))
+        assert await client.latest_locations() == []
+        assert calls == ["jimi.oauth.token.refresh", "jimi.oauth.token.get",
+                         "jimi.user.device.location.list"]          # the 401 was not retried
+        await client.close()
+    asyncio.run(run())

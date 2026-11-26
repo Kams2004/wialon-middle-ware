@@ -585,9 +585,11 @@ class JimiBridge:
             self._recover_since = None
             self.last_poll_error = None
         except Exception as e:
-            self.last_poll_error = str(e)
-            log.error("Jimi API check failed: %s", e)
-            self.event("poll", "error", f"Jimi API check failed: {e}", coalesce=3600)
+            hint = (" (the Jimi account login was refused: check JIMI_ACCOUNT and JIMI_PASSWORD / "
+                    "JIMI_PASSWORD_MD5 in .env)" if "oauth.token.get" in str(e) else "")
+            self.last_poll_error = f"{e}{hint}"
+            log.error("Jimi API check failed: %s%s", e, hint)
+            self.event("poll", "error", f"Jimi API check failed: {e}{hint}", coalesce=3600)
 
     # ---------- sending ----------
 

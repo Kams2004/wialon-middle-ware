@@ -93,6 +93,10 @@ class JimiClient:
                 r.raise_for_status()
                 data = r.json()
             except (httpx.HTTPError, ValueError) as e:
+                status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
+                if status is not None and 400 <= status < 500 and status != 429:
+                    # refused (e.g. 401 for an expired refresh token): retrying cannot help
+                    raise JimiError(-1, method, f"HTTP {status}") from e
                 if attempt == self.max_retries:
                     raise JimiError(-1, method, f"network error: {e}") from e
                 log.warning("jimi %s: %s, retrying in %.0fs", method, e, delay)
