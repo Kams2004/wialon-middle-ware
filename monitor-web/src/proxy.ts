@@ -8,9 +8,9 @@ export async function proxy(request: NextRequest) {
   if (pathname.startsWith("/api/")) {
     return NextResponse.json({ detail: "not signed in" }, { status: 401 });
   }
-  const login = new URL("/login", request.url);
-  if (pathname !== "/") login.searchParams.set("next", pathname + search);
-  return NextResponse.redirect(login);
+  // a relative Location: behind Apache, request.url says http://, the visitor uses https://
+  const next = pathname !== "/" ? `?next=${encodeURIComponent(pathname + search)}` : "";
+  return new NextResponse(null, { status: 307, headers: { Location: `/login${next}` } });
 }
 
 export const config = {

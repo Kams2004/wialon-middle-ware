@@ -5,8 +5,9 @@ import { SESSION_COOKIE, bridgeBase, bridgeHeaders, cookieOptions, createSession
 const failures = new Map<string, { n: number; until: number }>();
 const WINDOW_MS = 15 * 60 * 1000;
 
+// Apache appends the real client address last; earlier entries come from the visitor and can be faked
 function clientAddress(req: NextRequest): string {
-  return req.headers.get("x-forwarded-for")?.split(",")[0].trim() || req.headers.get("x-real-ip") || "local";
+  return req.headers.get("x-forwarded-for")?.split(",").pop()?.trim() || "local";
 }
 
 export async function POST(req: NextRequest) {
@@ -33,6 +34,9 @@ export async function POST(req: NextRequest) {
     });
   } catch (e) {
     return NextResponse.json({ detail: `The bridge is not reachable (${(e as Error).message})` }, { status: 502 });
+  }
+  if (r.status === 429) {
+    return NextResponse.json({ detail: "Too many failed sign-ins for this account. Try again in 15 minutes." }, { status: 429 });
   }
   if (r.status === 401 || r.status === 422) {
     const cur = f && f.until > Date.now() ? f : { n: 0, until: Date.now() + WINDOW_MS };

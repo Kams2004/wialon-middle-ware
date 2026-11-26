@@ -106,6 +106,7 @@ class Users:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA busy_timeout=5000")
         self.db.executescript(SCHEMA)
+        self.failed_logins: dict[str, list[float]] = {}   # username -> recent failed sign-in times
 
     def close(self) -> None:
         self.db.close()

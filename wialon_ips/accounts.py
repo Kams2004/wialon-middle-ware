@@ -7,6 +7,7 @@ puts the account in `users.actor`, which `need()` uses for role checks.
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Callable
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -15,6 +16,8 @@ from pydantic import BaseModel, Field
 from .users import RANK, ROLES, UserError, Users, actor
 
 Journal = Callable[..., None]
+LOCK_AFTER = 10          # failed sign-ins for one username ...
+LOCK_WINDOW = 15 * 60    # ... within this many seconds lock it for that long
 
 
 class Login(BaseModel):
@@ -71,11 +74,20 @@ def build_router(get_users: Callable[[], Users | None], journal: Journal) -> API
         """Check a username and password; returns the account for the session cookie."""
         if actor.get() is not None:
             raise HTTPException(400, "already signed in")
+        name, now = body.username.strip().lower()[:32], time.time()
+        failures = users().failed_logins
+        recent = [t for t in failures.get(name, []) if now - t < LOCK_WINDOW]
+        if len(recent) >= LOCK_AFTER:
+            raise HTTPException(429, "Too many failed sign-ins for this account. Try again in 15 minutes.")
         user = await asyncio.to_thread(users().authenticate, body.username, body.password)
         if user is None:
-            journal("access", "warning", f"Failed sign-in as {body.username.strip().lower()[:32]!r}",
-                    coalesce=600)
+            failures[name] = recent + [now]
+            if len(failures) > 10_000:          # never grows without bound
+                failures.clear()
+            journal("access", "warning", f"Failed sign-in as {name!r}"
+                    + (" (locked for 15 minutes)" if len(recent) + 1 >= LOCK_AFTER else ""), coalesce=600)
             raise HTTPException(401, "Wrong username or password, or the account is disabled.")
+        failures.pop(name, None)
         journal("access", "info", f"{user['username']} signed in ({user['role']})")
         return user
 

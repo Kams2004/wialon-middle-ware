@@ -117,3 +117,13 @@ def test_change_own_password(client, users):
     assert r.status_code == 200 and not r.json()["must_change"]
     assert client.get("/monitor/api/me", headers=h).status_code == 401   # old session ended
     assert users.authenticate("boss", "boss-pass-2")
+
+
+def test_an_account_is_locked_after_repeated_failures(client, users):
+    bad = {"username": "boss", "password": "wrong-pass"}
+    codes = [client.post("/monitor/api/auth/login", json=bad).status_code for _ in range(11)]
+    assert codes == [401] * 10 + [429]
+    ok = {"username": "boss", "password": "boss-pass-1"}
+    assert client.post("/monitor/api/auth/login", json=ok).status_code == 429    # locked even with the right one
+    other = client.post("/monitor/api/auth/login", json={"username": "someone", "password": "x" * 8})
+    assert other.status_code == 401                                              # other accounts unaffected
