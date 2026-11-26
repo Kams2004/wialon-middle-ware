@@ -9,7 +9,7 @@ import { ago, dayLabel, fmtDateTime, fmtN, fmtTime, toMs } from "@/lib/format";
 import { KIND_LABEL } from "@/lib/status";
 import type { BridgeEvent, Device, EventKind } from "@/lib/types";
 
-const KIND_ICON: Record<EventKind, string> = { webhook: "inbox", poll: "poll", wialon: "send", system: "power", admin: "user" };
+const KIND_ICON: Record<EventKind, string> = { webhook: "inbox", poll: "poll", wialon: "send", system: "power", admin: "tag", access: "key" };
 const LABELS: Record<string, string> = {
   from: "Sender", tags: "Points per Tag", errors: "Problems", first: "Oldest point", last: "Newest point",
   answer: "Wialon answer", pending: "Points waiting", body: "Body", content_type: "Content type",
@@ -55,7 +55,7 @@ function EventRow({ ev, names, compact, fresh }: { ev: BridgeEvent; names: Map<s
   );
 }
 
-const KINDS: Array<[EventKind | "", string]> = [["", "All"], ["webhook", "Jimi pushes"], ["poll", "Jimi API"], ["wialon", "Wialon"], ["system", "System"], ["admin", "Admin"]];
+const KINDS: Array<[EventKind | "", string]> = [["", "All"], ["webhook", "Jimi pushes"], ["poll", "Jimi API"], ["wialon", "Wialon"], ["system", "System"], ["admin", "Changes"], ["access", "Sign-ins & accounts"]];
 
 export function ActivityFeed({ imei, compact, limit = 60, filters = true, devices, maxHeight }:
   { imei?: string; compact?: boolean; limit?: number; filters?: boolean; devices: Device[]; maxHeight?: number }) {

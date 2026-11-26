@@ -72,8 +72,12 @@ It listens on `127.0.0.1:3000` of the VPS; open it through an SSH tunnel:
 ssh -N -L 3000:127.0.0.1:3000 <user>@<vps>      # keep this running, then http://localhost:3000
 ```
 
-The password is `MONITOR_PASSWORD` in `.env` (`deploy.sh` creates one if it is missing). The
-bridge's `API_KEY` stays on the server: the dashboard calls the bridge's `/monitor/api/*` itself.
+Sign in with a username and password. The first account is `admin` / `admin1234` (or
+`MONITOR_ADMIN_USER` / `MONITOR_ADMIN_PASSWORD` from `.env`), created when there are no accounts
+yet; change its password under **Account**. Admins add people on the **Users** page as *viewer*
+(read only), *operator* (checks, recovery, names, allowlist) or *admin* (also accounts). Sign-ins
+and every change are in the activity log with the name of who did it. The bridge's `API_KEY`
+stays on the server: the dashboard calls the bridge's `/monitor/api/*` itself.
 
 ## Safety nets
 

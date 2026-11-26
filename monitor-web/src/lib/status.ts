@@ -38,5 +38,5 @@ export function needsAttention(d: Device): boolean {
 }
 
 export const KIND_LABEL: Record<string, string> = {
-  webhook: "Jimi push", poll: "Jimi API", wialon: "Wialon", system: "System", admin: "Admin",
+  webhook: "Jimi push", poll: "Jimi API", wialon: "Wialon", system: "System", admin: "Change", access: "Access",
 };

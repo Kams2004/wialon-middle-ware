@@ -8,6 +8,7 @@ import { ActivityFeed } from "@/components/ActivityFeed";
 import { Icon } from "@/components/Icon";
 import { LoadingState } from "@/components/Loading";
 import { useOverview } from "@/components/OverviewProvider";
+import { useSession } from "@/components/Session";
 import { Card, CommPill, LinkPill, Pill, Seg, toast, useNow } from "@/components/ui";
 import { bridge } from "@/lib/api";
 import { ago, duration, fmtDateTime, fmtN } from "@/lib/format";
@@ -47,6 +48,7 @@ function Advice({ d, maxPendingDays }: { d: Device; maxPendingDays: number }) {
 export default function TagPage() {
   const { imei } = useParams<{ imei: string }>();
   const { data, refresh, tick } = useOverview();
+  const { can } = useSession();
   const [hours, setHours] = useState(24);
   const [track, setTrack] = useState<Position[] | null>(null);
   const [label, setLabel] = useState<string | null>(null);
@@ -108,7 +110,7 @@ export default function TagPage() {
             {d.jimi.online != null && <Pill tone={d.jimi.online ? "good" : "neutral"}>{d.jimi.online ? "Online in Jimi" : "Offline in Jimi"}</Pill>}
           </div>
         </div>
-        {d.allowed && <button className="btn btn-primary" disabled={!!busy} onClick={checkLink}><Icon name="link" />{busy === "check" ? "Checking…" : "Check Wialon link"}</button>}
+        {d.allowed && can("operator") && <button className="btn btn-primary" disabled={!!busy} onClick={checkLink}><Icon name="link" />{busy === "check" ? "Checking…" : "Check Wialon link"}</button>}
       </div>
 
       <Advice d={d} maxPendingDays={data.max_pending_days} />
@@ -158,7 +160,7 @@ export default function TagPage() {
               <p className="muted small pad">{fmtN(d.counts.rejected)} refused by Wialon · {fmtN(d.counts.expired)} expired</p>
             )}
           </Card>
-          <Card title="Controls">
+          {can("operator") && <Card title="Controls">
             <div className="controls">
               <form className="inline-form" onSubmit={saveLabel}>
                 <input aria-label="Name" maxLength={80} placeholder="Name, e.g. BA-CH 152635 BGFI"
@@ -170,7 +172,7 @@ export default function TagPage() {
                 <button className={`btn${d.allowed ? " btn-danger" : ""}`} disabled={!!busy} onClick={toggleAllow}>{d.allowed ? "Remove from allowlist" : "Add to allowlist"}</button>
               </div>
             </div>
-          </Card>
+          </Card>}
         </div>
       </div>
 

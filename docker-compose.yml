@@ -34,7 +34,6 @@ services:
     environment:
       BRIDGE_URL: http://middleware:8000
       BRIDGE_API_KEY: ${API_KEY:-}
-      MONITOR_PASSWORD: ${MONITOR_PASSWORD:-}
       MONITOR_SESSION_SECRET: ${MONITOR_SESSION_SECRET:-}
     ports:
       - "${MONITOR_BIND_ADDRESS:-127.0.0.1}:${MONITOR_PORT:-3000}:3000"

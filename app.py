@@ -18,13 +18,15 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from wialon_ips import monitor
+from wialon_ips import accounts, monitor
+from wialon_ips.accounts import need
 from wialon_ips.bridge import BridgeConfig, JimiBridge
 from wialon_ips.client import IPSError, IPSGateway
 from wialon_ips.jimi import JimiClient
 from wialon_ips.protocol import Position
 from wialon_ips.remote_api import WialonAPIError, WialonRemoteAPI
 from wialon_ips.store import Store
+from wialon_ips.users import Users, actor
 
 
 class Settings(BaseSettings):
@@ -62,6 +64,8 @@ class Settings(BaseSettings):
     bridge_event_days: int = 30      # activity journal retention
     bridge_reconcile_minutes: float = 30   # webhook mode: fetch what the webhook missed (0 = off)
     bridge_link_check_hours: float = 6     # test each Tag's Wialon login this often
+    monitor_admin_user: str = "admin"      # first dashboard account, created when there is none
+    monitor_admin_password: str = ""       # its password (empty: admin1234, to change at first use)
 
     @property
     def bridge_enabled(self) -> bool:
@@ -75,6 +79,8 @@ gateway = IPSGateway(settings.wialon_ips_host, settings.wialon_ips_port,
                      ping_interval=settings.ips_ping_interval)
 api = WialonRemoteAPI(settings.wialon_token, settings.wialon_base_url) if settings.wialon_token else None
 bridge: JimiBridge | None = None
+users: Users | None = None
+DEFAULT_ADMIN_PASSWORD = "admin1234"
 
 
 def _build_bridge() -> JimiBridge:
@@ -103,21 +109,40 @@ def _build_bridge() -> JimiBridge:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global bridge
+    global bridge, users
+    Path(settings.bridge_db_path).parent.mkdir(parents=True, exist_ok=True)
+    users = Users(settings.bridge_db_path)
     gateway.start()
     if settings.bridge_enabled:
         bridge = _build_bridge()
         bridge.start()
         logging.getLogger(__name__).info("bridge started in %s mode", bridge.mode)
+    _first_admin()
     yield
     if bridge:
         await bridge.stop()
         if bridge.jimi:
             await bridge.jimi.close()
         bridge.store.close()
+    users.close()
     await gateway.stop()
     if api:
         await api.logout()
+
+
+def _first_admin() -> None:
+    password = settings.monitor_admin_password or DEFAULT_ADMIN_PASSWORD
+    created = users.ensure_first_admin(settings.monitor_admin_user, password,
+                                       must_change=not settings.monitor_admin_password)
+    if created:
+        _journal("access", "warning" if not settings.monitor_admin_password else "info",
+                 f"Created the first dashboard account {created['username']} (admin)"
+                 + ("" if settings.monitor_admin_password else " with the default password: change it"))
+
+
+def _journal(*args, **kwargs) -> None:
+    if bridge:
+        bridge.event(*args, **kwargs)
 
 
 app = FastAPI(title="Wialon IPS middleware", lifespan=lifespan)
@@ -134,7 +159,19 @@ async def require_api_key(request: Request, call_next):
         given = request.headers.get("x-api-key", "")
         if not secrets.compare_digest(given.encode(), settings.api_key.encode()):
             return JSONResponse({"detail": "missing or invalid X-API-Key"}, status_code=401)
-    return await call_next(request)
+    # the dashboard says which signed-in person is behind the request
+    who = None
+    name = request.headers.get("x-monitor-user")
+    if name is not None:
+        version = request.headers.get("x-monitor-session", "")
+        who = users.session_user(name, int(version)) if users and version.isdigit() else None
+        if who is None:
+            return JSONResponse({"detail": "Your session has ended. Sign in again."}, status_code=401)
+    token = actor.set(who)
+    try:
+        return await call_next(request)
+    finally:
+        actor.reset(token)
 
 
 class PositionIn(BaseModel):
@@ -313,7 +350,7 @@ async def bridge_status():
     return _require_bridge().status()
 
 
-@app.post("/bridge/poll")
+@app.post("/bridge/poll", dependencies=[need("operator")])
 async def bridge_poll():
     """Poll Jimi now instead of waiting for the next cycle (poll mode only)."""
     b = _require_bridge()
@@ -329,7 +366,7 @@ async def bridge_allowed():
     return _require_bridge().store.allowed()
 
 
-@app.post("/bridge/allowed/{imei}")
+@app.post("/bridge/allowed/{imei}", dependencies=[need("operator")])
 async def bridge_allow(imei: str):
     if not (imei.isdigit() and 5 <= len(imei) <= 20):
         raise HTTPException(422, "IMEI must be 5-20 digits")
@@ -337,13 +374,13 @@ async def bridge_allow(imei: str):
     return {"imei": imei, "status": "added" if added else "already allowed"}
 
 
-@app.delete("/bridge/allowed/{imei}")
+@app.delete("/bridge/allowed/{imei}", dependencies=[need("operator")])
 async def bridge_disallow(imei: str):
     removed = _require_bridge().disallow_imei(imei)
     return {"imei": imei, "status": "removed" if removed else "was not allowed"}
 
 
-@app.post("/bridge/polling/resume")
+@app.post("/bridge/polling/resume", dependencies=[need("operator")])
 async def bridge_polling_resume():
     """Hybrid mode: switch polling back on after the webhook went live."""
     b = _require_bridge()
@@ -395,7 +432,7 @@ class UnitRegistration(BaseModel):
     password: str | None = None
 
 
-@app.post("/wialon/units/register")
+@app.post("/wialon/units/register", dependencies=[need("admin")])
 async def register_unit(r: UnitRegistration):
     """Make a unit a 'Wialon IPS' device with this IMEI so the middleware can log in as it."""
     a = _require_api()
@@ -417,6 +454,7 @@ async def register_unit(r: UnitRegistration):
 
 # ---------- monitoring API (used by the monitor-web dashboard) ----------
 
+app.include_router(accounts.build_router(lambda: users, _journal))
 app.include_router(monitor.build_router(
     lambda: bridge, lambda: api,
     {"wialon_ips": f"{settings.wialon_ips_host}:{settings.wialon_ips_port}",

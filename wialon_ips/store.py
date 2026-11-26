@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS tags (
 
 LINKED, NOT_LINKED, UNKNOWN = "linked", "not_linked", "unknown"
 
-EVENT_KINDS = ("webhook", "poll", "wialon", "system", "admin")
+EVENT_KINDS = ("webhook", "poll", "wialon", "system", "admin", "access")
 EVENT_LEVELS = ("info", "warning", "error")
 
 

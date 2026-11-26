@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useOverview } from "./OverviewProvider";
+import { useSession } from "./Session";
 import { Card, toast } from "./ui";
 import { bridge } from "@/lib/api";
 import { ago, duration, fmtDateTime, fmtN } from "@/lib/format";
@@ -9,6 +10,7 @@ import type { Overview } from "@/lib/types";
 
 export function ServicePanel({ o }: { o: Overview }) {
   const { refresh } = useOverview();
+  const { can } = useSession();
   const [busy, setBusy] = useState<string | null>(null);
   const [since, setSince] = useState("");
 
@@ -52,7 +54,7 @@ export function ServicePanel({ o }: { o: Overview }) {
         <Row k="Bridge started">{fmtDateTime(o.started_at)}</Row>
         <Row k="History kept">{o.keep_sent_days} d delivered · {o.max_pending_days} d undelivered · {o.event_days} d activity</Row>
       </dl>
-      <div className="service-actions">
+      {can("operator") && <div className="service-actions">
         <button className="btn" disabled={!!busy} onClick={checkLinks}>{busy === "links" ? "Checking…" : "Check all Wialon links"}</button>
         {o.jimi_api && (
           <div className="recover">
@@ -65,7 +67,7 @@ export function ServicePanel({ o }: { o: Overview }) {
           </div>
         )}
         {o.mode === "hybrid" && !o.polling_active && <button className="btn" disabled={!!busy} onClick={resume}>Resume Jimi polling</button>}
-      </div>
+      </div>}
     </Card>
   );
 }

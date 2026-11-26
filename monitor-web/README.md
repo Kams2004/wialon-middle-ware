@@ -13,14 +13,33 @@ Next.js 16 (App Router), React 19, Leaflet + OpenStreetMap.
 ## How it talks to the bridge
 
 The browser only talks to this app. Its server-side route `/api/bridge/*` forwards a fixed list of
-bridge endpoints and adds the bridge's `API_KEY`, which never reaches the browser. Pages need a
-login (`MONITOR_PASSWORD`); the session is an HMAC-signed, httpOnly cookie valid 7 days.
+bridge endpoints and adds the bridge's `API_KEY`, which never reaches the browser.
+
+## Accounts
+
+People sign in with a username and password. Accounts are stored by the bridge (salted PBKDF2
+hashes in its SQLite database) and managed on the **Users** page by admins:
+
+| Role | May |
+|---|---|
+| Viewer | see everything |
+| Operator | also check Wialon links, recover missed data, rename Tags, change the allowlist |
+| Admin | also add, disable, delete accounts, change roles and reset passwords |
+
+The session is an HMAC-signed, httpOnly cookie valid 7 days that names the account and its
+session version. Every bridge call carries them and the bridge checks them, along with the role:
+resetting a password or disabling an account ends its sessions at once. Sign-ins, failed
+sign-ins and account changes are in the Activity log, and every change made from the dashboard
+names who made it.
+
+The first admin is created when the bridge starts with no accounts: `MONITOR_ADMIN_USER`
+(`admin`) with `MONITOR_ADMIN_PASSWORD`, or `admin1234` if that is empty; the dashboard then asks
+to change it.
 
 | Variable | Meaning |
 |---|---|
 | `BRIDGE_URL` | Bridge base URL (`http://middleware:8000` in Docker Compose) |
 | `BRIDGE_API_KEY` | The bridge's `API_KEY` |
-| `MONITOR_PASSWORD` | Password for the dashboard |
 | `MONITOR_SESSION_SECRET` | Random secret signing the session cookie (`openssl rand -hex 32`) |
 
 ## Run

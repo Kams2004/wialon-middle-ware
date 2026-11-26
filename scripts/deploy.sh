@@ -8,15 +8,11 @@ if [ ! -f .env ]; then
   exit 1
 fi
 grep -q '^API_KEY=..*' .env || echo "WARNING: API_KEY is empty in .env; the API is unprotected." >&2
-# the dashboard needs a password and a cookie secret: create them once if missing
-for var in MONITOR_PASSWORD MONITOR_SESSION_SECRET; do
-  if ! grep -q "^$var=..*" .env; then
-    sed -i "/^$var=/d" .env
-    value=$(openssl rand -hex $([ "$var" = MONITOR_PASSWORD ] && echo 12 || echo 32))
-    echo "$var=$value" >> .env
-    [ "$var" = MONITOR_PASSWORD ] && echo "Created a dashboard password: MONITOR_PASSWORD=$value (in .env)"
-  fi
-done
+# the dashboard's login cookie needs a secret: create it once if missing
+if ! grep -q "^MONITOR_SESSION_SECRET=..*" .env; then
+  sed -i "/^MONITOR_SESSION_SECRET=/d" .env
+  echo "MONITOR_SESSION_SECRET=$(openssl rand -hex 32)" >> .env
+fi
 
 git pull --ff-only
 $COMPOSE up -d --build --remove-orphans

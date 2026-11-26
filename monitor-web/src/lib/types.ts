@@ -37,7 +37,7 @@ export interface Overview {
   devices: Device[];
 }
 
-export type EventKind = "webhook" | "poll" | "wialon" | "system" | "admin";
+export type EventKind = "webhook" | "poll" | "wialon" | "system" | "admin" | "access";
 export interface BridgeEvent {
   id: number; ts: number; last_ts: number; repeats: number; kind: EventKind;
   level: "info" | "warning" | "error"; imei: string | null; message: string;

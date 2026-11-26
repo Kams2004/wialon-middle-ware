@@ -39,6 +39,7 @@ from . import protocol
 from .client import IPSGateway, IPSLoginError, IPSNetworkError, probe_login
 from .jimi import JimiClient, JimiError, parse_time
 from .protocol import Position
+from .users import actor
 from .store import LINKED, NOT_LINKED, Store
 
 log = logging.getLogger(__name__)
@@ -171,6 +172,10 @@ class JimiBridge:
               data: dict | None = None, coalesce: float = 0) -> None:
         """Record an activity for the monitoring page. Never lets a journal problem
         disturb receiving or sending."""
+        who = actor.get()
+        if who and kind in ("admin", "access"):   # changes made from the dashboard name their author
+            message = f"{message} · by {who['username']}"
+            data = {**(data or {}), "by": who["username"]}
         try:
             self.store.add_event(kind, level, message, imei, data, coalesce)
         except Exception:

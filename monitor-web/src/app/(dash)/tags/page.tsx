@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { Icon } from "@/components/Icon";
 import { LoadingState } from "@/components/Loading";
 import { useOverview } from "@/components/OverviewProvider";
+import { useSession } from "@/components/Session";
 import { Card, CommPill, Dot, ImeiText, LinkPill, toast, useNow } from "@/components/ui";
 import { bridge } from "@/lib/api";
 import { ago, fmtN } from "@/lib/format";
@@ -24,6 +25,7 @@ const FILTERS: Array<{ key: Filter; label: string; tone: string; test: (d: Devic
 
 export default function TagsPage() {
   const { data, refresh } = useOverview();
+  const { can } = useSession();
   const router = useRouter();
   const [filter, setFilter] = useState<Filter>("all");
   const [q, setQ] = useState("");
@@ -59,9 +61,9 @@ export default function TagsPage() {
           <h1>Tag registry</h1>
           <p className="muted">Every Tag the bridge knows: what Jimi reports, whether Wialon accepts it, and whether it communicates.</p>
         </div>
-        <button className="btn btn-primary" disabled={!!checking} onClick={() => check()}>
+        {can("operator") && <button className="btn btn-primary" disabled={!!checking} onClick={() => check()}>
           <Icon name="link" />{checking === "*" ? "Checking Wialon…" : "Check all Wialon links"}
-        </button>
+        </button>}
       </div>
 
       <div className="summary">
@@ -123,7 +125,7 @@ export default function TagsPage() {
                   <td className="num">{fmtN(d.counts.received_24h)} / {fmtN(d.counts.sent_24h)}</td>
                   <td className={`num${d.counts.pending && d.wialon.link !== "linked" ? " warn-text" : ""}`}>{fmtN(d.counts.pending)}</td>
                   <td className="actions" onClick={(e) => e.stopPropagation()}>
-                    {d.allowed && (
+                    {d.allowed && can("operator") && (
                       <button className="btn btn-sm" disabled={!!checking} onClick={() => check([d.imei])} title="Test this Tag's Wialon login now">
                         {checking === d.imei ? "Checking…" : "Check"}
                       </button>

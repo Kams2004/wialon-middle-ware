@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Icon } from "./Icon";
 import { useOverview } from "./OverviewProvider";
+import { ROLE_INFO, useSession } from "./Session";
 import { duration, toMs } from "@/lib/format";
 import type { Overview } from "@/lib/types";
 
@@ -21,11 +22,13 @@ export function health(o: Overview): { tone: "good" | "warn" | "crit"; text: str
 }
 
 const NAV = [["/", "Overview", "map"], ["/tags", "Tags", "list"], ["/activity", "Activity", "activity"]] as const;
+const ADMIN_NAV = [["/users", "Users", "users"]] as const;
 
 export function TopBar() {
   const { data, error, refresh, updatedAt } = useOverview();
   const path = usePathname();
   const router = useRouter();
+  const { user, can } = useSession();
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [spin, setSpin] = useState(false);
 
@@ -55,7 +58,7 @@ export function TopBar() {
     <header className="topbar">
       <Link href="/" className="brand"><span className="brand-mark" aria-hidden="true" />Tag Bridge</Link>
       <nav className="nav" aria-label="Sections">
-        {NAV.map(([href, label, icon]) => {
+        {[...NAV, ...(can("admin") ? ADMIN_NAV : [])].map(([href, label, icon]) => {
           const on = href === "/" ? path === "/" : path.startsWith(href);
           return <Link key={href} href={href} className={on ? "on" : ""} aria-current={on ? "page" : undefined}><Icon name={icon} />{label}</Link>;
         })}
@@ -76,8 +79,17 @@ export function TopBar() {
           <Icon name="refresh" /></button>
         <button className="icon-btn" title="Switch light / dark" aria-label="Switch light or dark theme" onClick={toggleTheme}>
           <Icon name={theme === "dark" ? "sun" : "moon"} /></button>
+        <Link href="/account" className={`user-chip${path === "/account" ? " on" : ""}`} title="Your account">
+          <span className={`avatar ${user.role}`} aria-hidden="true">{(user.name || user.username).slice(0, 1).toUpperCase()}</span>
+          <span className="user-chip-text"><b>{user.name || user.username}</b><small>{ROLE_INFO[user.role].label}</small></span>
+        </Link>
         <button className="icon-btn" title="Sign out" aria-label="Sign out" onClick={logout}><Icon name="logout" /></button>
       </div>
+      {user.mustChange && path !== "/account" && (
+        <Link href="/account" className="pw-banner" role="alert">
+          <Icon name="key" />You are using a temporary password. Change it now.
+        </Link>
+      )}
     </header>
   );
 }

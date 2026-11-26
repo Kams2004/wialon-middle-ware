@@ -12,6 +12,7 @@ from typing import Callable
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from .accounts import need
 from .bridge import JimiBridge
 from .remote_api import WialonRemoteAPI
 from .store import EVENT_KINDS, EVENT_LEVELS, LINKED, NOT_LINKED
@@ -187,13 +188,13 @@ def build_router(get_bridge: Callable[[], JimiBridge | None],
         since = int(time.time() - hours * 3600)
         return {"bucket": bucket, "series": bridge().store.throughput(since, bucket)}
 
-    @router.put("/tags/{imei}/label")
+    @router.put("/tags/{imei}/label", dependencies=[need("operator")])
     async def set_label(imei: str, body: Label):
         _valid_imei(imei)
         bridge().set_label(imei, body.label.strip())
         return {"imei": imei, "label": body.label.strip()}
 
-    @router.post("/wialon/check")
+    @router.post("/wialon/check", dependencies=[need("operator")])
     async def check_links(body: LinkCheck | None = None):
         """Test the Wialon login of allowed Tags now (no data is sent)."""
         imeis = body.imeis if body else None
@@ -201,7 +202,7 @@ def build_router(get_bridge: Callable[[], JimiBridge | None],
             _valid_imei(i)
         return {"results": await bridge().check_wialon_links(imeis)}
 
-    @router.post("/reconcile")
+    @router.post("/reconcile", dependencies=[need("operator")])
     async def reconcile(since: datetime | None = Query(
             None, description="Re-read every Tag's Jimi history from this time (max 30 days back)")):
         """Compare with the Jimi API now and fetch points the webhook missed."""
