@@ -66,11 +66,9 @@ push, Jimi API check, Wialon login and delivery, refused login, network error, a
 change, start/stop, and how long the service was down. From it you can check Wialon links, recover
 missed data from Jimi, name Tags, change the allowlist and resume polling.
 
-It listens on `127.0.0.1:3000` of the VPS; open it through an SSH tunnel:
-
-```bash
-ssh -N -L 3000:127.0.0.1:3000 <user>@<vps>      # keep this running, then http://localhost:3000
-```
+Open **https://tagdata.camtrack.net/** (Apache forwards everything except the webhook and
+`/health` to the dashboard, see below). It listens on `127.0.0.1:3000` of the VPS, so an SSH tunnel
+also works: `ssh -N -L 3000:127.0.0.1:3000 <user>@<vps>`, then http://localhost:3000.
 
 Sign in with a username and password. The first account is `admin` / `admin1234` (or
 `MONITOR_ADMIN_USER` / `MONITOR_ADMIN_PASSWORD` from `.env`), created when there are no accounts
@@ -157,7 +155,7 @@ POST /api/v1/tag/data/push        Content-Type: application/json
 ```
 
 ```
-Jimi ──push──▶ Apache (https://tagdata.camtrack.net, webhook + /health only) ──▶ middleware ──▶ SQLite outbox ──▶ sender ──IPS──▶ Wialon
+Jimi ──push──▶ Apache (https://tagdata.camtrack.net/api/v1/tag/data/push) ──▶ middleware ──▶ SQLite outbox ──▶ sender ──IPS──▶ Wialon
 ```
 
 - **Jimi does not retry failed pushes**, so the receiver only validates and stores (milliseconds) and answers 200.
@@ -166,19 +164,19 @@ Jimi ──push──▶ Apache (https://tagdata.camtrack.net, webhook + /health
   30 days and no more than 1 day ahead. Invalid records are skipped and logged (`./scripts/pushes.sh`), and the rest of the push is kept.
 - Duplicates (same IMEI and `gpsTime`) are ignored.
 - `gpsTime` is Unix milliseconds (UTC). `positionType` becomes param `pos_type`, and `gpsNum` (accuracy for Tags) becomes param `confidence`.
-- The admin API is **not** exposed publicly. Caddy forwards only the webhook path and `/health`.
+- The bridge's admin API is **not** exposed publicly: only the webhook path and `/health` reach it; the rest of the
+  domain is the dashboard, which needs a sign-in and forwards only a fixed list of calls.
 - Jimi's spec defines no authentication. HTTPS protects the data in transit but does not identify the sender.
   `WEBHOOK_TOKEN` (empty by default) can add a secret to the URL if ever needed.
 
 **Public entry point (Apache on the VPS):** the host's Apache serves `https://tagdata.camtrack.net` on 443 with its
-own virtual host ([deploy/apache/tagdata.camtrack.net.conf](deploy/apache/tagdata.camtrack.net.conf)). It forwards only
-`/api/v1/tag/data/push` and `/health` to `127.0.0.1:8000` and refuses everything else. No ports change, and other sites are untouched.
+own virtual host ([deploy/apache/tagdata.camtrack.net.conf](deploy/apache/tagdata.camtrack.net.conf)). It forwards
+`/api/v1/tag/data/push` and `/health` to the bridge (`127.0.0.1:8000`) and everything else to the dashboard
+(`127.0.0.1:3000`). No ports change, and other sites are untouched.
 
 ```bash
 sudo certbot certonly --apache -d tagdata.camtrack.net          # once: certificate
-sudo a2enmod proxy proxy_http ssl
-sudo cp deploy/apache/tagdata.camtrack.net.conf /etc/apache2/sites-available/
-sudo a2ensite tagdata.camtrack.net && sudo apache2ctl configtest && sudo systemctl reload apache2
+sudo ./scripts/install-apache-site.sh                           # install or update the site (rolls back on error)
 # reload Apache after each certificate renewal
 sudo cp deploy/apache/certbot-reload-apache.sh /etc/letsencrypt/renewal-hooks/deploy/reload-apache.sh
 sudo chmod +x /etc/letsencrypt/renewal-hooks/deploy/reload-apache.sh
