@@ -15,7 +15,6 @@ from urllib.parse import parse_qs
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -61,6 +60,8 @@ class Settings(BaseSettings):
     bridge_overlap_minutes: float = 120
     bridge_keep_sent_days: int = 30  # delivered points kept for the monitoring map
     bridge_event_days: int = 30      # activity journal retention
+    bridge_reconcile_minutes: float = 30   # webhook mode: fetch what the webhook missed (0 = off)
+    bridge_link_check_hours: float = 6     # test each Tag's Wialon login this often
 
     @property
     def bridge_enabled(self) -> bool:
@@ -95,7 +96,9 @@ def _build_bridge() -> JimiBridge:
         backfill_hours=settings.bridge_backfill_hours,
         overlap_minutes=settings.bridge_overlap_minutes,
         keep_sent_days=settings.bridge_keep_sent_days,
-        event_days=settings.bridge_event_days), mode=settings.jimi_mode)
+        event_days=settings.bridge_event_days,
+        reconcile_interval=settings.bridge_reconcile_minutes * 60,
+        link_check_interval=settings.bridge_link_check_hours * 3600), mode=settings.jimi_mode)
 
 
 @asynccontextmanager
@@ -119,9 +122,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="Wialon IPS middleware", lifespan=lifespan)
 
-# the monitoring page and its assets hold no data: its /monitor/api calls need the key
-OPEN_PATHS = {"/health", "/docs", "/openapi.json", "/monitor"}
-OPEN_PREFIXES = ("/monitor/static/",)
+OPEN_PATHS = {"/health", "/docs", "/openapi.json"}
 WEBHOOK_PATH = "/api/v1/tag/data/push"
 
 
@@ -129,8 +130,7 @@ WEBHOOK_PATH = "/api/v1/tag/data/push"
 async def require_api_key(request: Request, call_next):
     # the Jimi webhook cannot send our API key; it has its own optional token
     path = request.url.path.rstrip("/")
-    if (settings.api_key and path not in OPEN_PATHS and not path.startswith(OPEN_PREFIXES)
-            and not path.endswith(WEBHOOK_PATH)):
+    if settings.api_key and path not in OPEN_PATHS and not path.endswith(WEBHOOK_PATH):
         given = request.headers.get("x-api-key", "")
         if not secrets.compare_digest(given.encode(), settings.api_key.encode()):
             return JSONResponse({"detail": "missing or invalid X-API-Key"}, status_code=401)
@@ -280,8 +280,11 @@ async def jimi_tag_push(request: Request, token: str | None = None):
 
 @app.get("/health")
 async def health():
+    """503 when the bridge is broken; the watchdog (scripts/watchdog.sh) restarts it then."""
     ok = True
     info: dict = {"bridge": "disabled"}
+    if bridge and (problem := bridge.liveness_problem()):
+        raise HTTPException(503, {"bridge": "broken", "problem": problem})
     if bridge and not bridge.polling_active:
         info = {"bridge": "running", "mode": bridge.mode, "polling": False,
                 "last_push_at": bridge.webhook["last_at"]}
@@ -412,10 +415,9 @@ async def register_unit(r: UnitRegistration):
     return {"unit_id": unit_id, "imei": r.imei}
 
 
-# ---------- monitoring page ----------
+# ---------- monitoring API (used by the monitor-web dashboard) ----------
 
 app.include_router(monitor.build_router(
     lambda: bridge, lambda: api,
     {"wialon_ips": f"{settings.wialon_ips_host}:{settings.wialon_ips_port}",
      "webhook_path": WEBHOOK_PATH}))
-app.mount("/monitor/static", StaticFiles(directory=monitor.STATIC_DIR), name="monitor-static")

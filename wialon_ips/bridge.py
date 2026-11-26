@@ -36,10 +36,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from . import protocol
-from .client import IPSGateway, IPSLoginError, IPSNetworkError
+from .client import IPSGateway, IPSLoginError, IPSNetworkError, probe_login
 from .jimi import JimiClient, JimiError, parse_time
 from .protocol import Position
-from .store import Store
+from .store import LINKED, NOT_LINKED, Store
 
 log = logging.getLogger(__name__)
 
@@ -121,6 +121,14 @@ class BridgeConfig:
     max_pending_days: int = 30
     event_days: int = 30               # how long the activity journal is kept
     heartbeat_interval: float = 60     # lets the next start see how long the service was down
+    # webhook mode with Jimi API credentials: every `reconcile_interval` s (and shortly
+    # after start) compare with the Jimi API and fetch what the webhook missed; 0 = off
+    reconcile_interval: float = 1800
+    reconcile_first_delay: float = 20
+    # test every allowed Tag's Wialon login this often (separate connection, no data)
+    link_check_interval: float = 6 * 3600
+    link_check_first_delay: float = 60
+    stall_after: float = 300           # /health fails when the sender loop is stuck this long
 
 
 class JimiBridge:
@@ -148,6 +156,14 @@ class JimiBridge:
         self.webhook_live_since: str | None = (store.get_json("webhook_live") or {}).get("since")
         self.started_at: datetime | None = None
         self._last_heartbeat = 0.0
+        self._loop_beat = time.monotonic()
+        self._force_reconcile = False
+        # set after an outage (or on request): the next Jimi API check re-reads every
+        # Tag's history from this time, not just after its newest stored point
+        self._recover_since: datetime | None = None
+        self._link_now = asyncio.Event()
+        self.last_reconcile_at: datetime | None = None
+        self.last_link_check_at: datetime | None = None
 
     # ---------- activity journal ----------
 
@@ -175,10 +191,14 @@ class JimiBridge:
             return
         since = datetime.fromtimestamp(hb["at"], timezone.utc)
         how = "was stopped" if hb.get("clean_stop") else "stopped unexpectedly (crash, kill or reboot)"
+        recover = self.jimi is not None and self.cfg.reconcile_interval > 0
         self.event("system", "error",
                    f"Service {how} at {since:%Y-%m-%d %H:%M} UTC and was down for {_duration(gap)}; "
-                   "Jimi pushes during that time were not received",
+                   + ("the missed points will be fetched from the Jimi API" if recover
+                      else "Jimi pushes during that time were not received"),
                    data={"down_since": since.isoformat(), "seconds": round(gap)})
+        if recover:
+            self._recover_since = since
 
     @property
     def mode(self) -> str:
@@ -219,19 +239,91 @@ class JimiBridge:
             self.event("admin", "warning", "Removed from the allowlist: no longer sent to Wialon", imei)
         return removed
 
-    def labels(self) -> dict[str, str]:
-        return self.store.get_json("labels") or {}
-
     def set_label(self, imei: str, label: str) -> None:
-        labels = self.labels()
-        old = labels.get(imei, "")
-        if label:
-            labels[imei] = label
-        else:
-            labels.pop(imei, None)
-        self.store.set_json("labels", labels)
-        self.event("admin", "info", f"Renamed from {old!r} to {label!r}" if old else f"Named {label!r}",
-                   imei)
+        old = self.store.set_label(imei, label)
+        if old != label:
+            self.event("admin", "info", f"Renamed from {old!r} to {label!r}" if old else f"Named {label!r}",
+                       imei)
+
+    # ---------- Wialon link ----------
+
+    def _mark_link(self, imei: str, link: str, detail: str | None = None) -> None:
+        """Record whether Wialon has a Wialon IPS unit for this Tag; journal changes."""
+        try:
+            prev = self.store.set_wialon_link(imei, link, detail)
+        except Exception:
+            log.exception("could not record the Wialon link of %s", imei)
+            return
+        if prev == link:
+            return
+        if link == LINKED:
+            self.event("wialon", "info", "Linked: Wialon accepts this Tag's login", imei)
+            st = self._state(imei)
+            st.next_attempt = 0.0          # send what is waiting without delay
+            self._wake.set()
+        elif prev == LINKED:
+            self.event("wialon", "error", "No longer linked: Wialon now refuses this Tag's login "
+                       "(unit deleted or its unique ID / device type changed?)", imei, {"answer": detail})
+
+    async def check_wialon_links(self, imeis: list[str] | None = None) -> dict[str, str]:
+        """Test the Wialon login of allowed Tags on a separate connection (no data is sent).
+        Only allowed IMEIs are ever tried: Wialon logs in by unique ID across the whole
+        hosting, so another IMEI could be someone else's unit."""
+        allowed = {a["imei"] for a in self.store.allowed()}
+        targets = [i for i in (imeis if imeis is not None else sorted(allowed)) if i in allowed]
+        results: dict[str, str] = {}
+        sem = asyncio.Semaphore(4)
+
+        async def one(imei: str) -> None:
+            conn = self.gateway.devices.get(imei)
+            if conn is not None and conn.connected:     # already logged in: no second login
+                self._mark_link(imei, LINKED, "logged in")
+                results[imei] = LINKED
+                return
+            async with sem:
+                try:
+                    resp = await probe_login(self.gateway.host, self.gateway.port, imei)
+                except IPSNetworkError as e:
+                    results[imei] = "unreachable"
+                    self.event("wialon", "warning", "Wialon link check: server unreachable", imei,
+                               {"error": str(e)}, coalesce=3600)
+                    return
+            link = LINKED if resp.ok else NOT_LINKED
+            self._mark_link(imei, link, resp.meaning)
+            results[imei] = link
+
+        await asyncio.gather(*(one(i) for i in targets))
+        self.last_link_check_at = datetime.now(timezone.utc)
+        counts = {k: sum(1 for v in results.values() if v == k) for k in (LINKED, NOT_LINKED, "unreachable")}
+        if results:
+            self.event("wialon", "warning" if counts[NOT_LINKED] or counts["unreachable"] else "info",
+                       f"Checked the Wialon link of {len(results)} Tag(s): {counts[LINKED]} linked, "
+                       f"{counts[NOT_LINKED]} not linked"
+                       + (f", {counts['unreachable']} unreachable" if counts["unreachable"] else ""),
+                       data={"not_linked": sorted(i for i, v in results.items() if v == NOT_LINKED)})
+        return results
+
+    def trigger_link_check(self) -> None:
+        self._link_now.set()
+
+    async def _link_loop(self) -> None:
+        await asyncio.sleep(self.cfg.link_check_first_delay)
+        while True:
+            try:
+                horizon = time.time() - self.cfg.link_check_interval
+                due = [i for i, t in self.store.tags().items()
+                       if (t["wialon_checked_at"] or 0) < horizon]
+                if self._link_now.is_set():
+                    due = None                    # on demand: every allowed Tag
+                self._link_now.clear()
+                if due is None or due:
+                    await self.check_wialon_links(due)
+            except Exception:
+                log.exception("Wialon link check failed")
+            try:
+                await asyncio.wait_for(self._link_now.wait(), min(self.cfg.link_check_interval, 900))
+            except asyncio.TimeoutError:
+                pass
 
     def reset_webhook_live(self) -> None:
         """Hybrid: resume polling (e.g. if Jimi stopped pushing)."""
@@ -278,6 +370,7 @@ class JimiBridge:
                             "to Wialon (add it with scripts/allow-imei.sh if it is one of our Tags)",
                             imei)
             accepted += self.store.enqueue(imei, positions)
+            self.store.touch_tags([imei])
             st = self._state(imei)
             st.last_received_at = now
             latest = max(p.time for p in positions)
@@ -337,8 +430,9 @@ class JimiBridge:
 
     # ---------- polling ----------
 
-    async def poll_once(self) -> int:
-        """One polling cycle. Returns the number of new messages queued."""
+    async def poll_once(self, reconcile: bool = False) -> int:
+        """One polling cycle. Returns the number of new messages queued.
+        reconcile=True: the webhook is live; this is a check for points it missed."""
         self.last_poll_at = datetime.now(timezone.utc)
         locations = await self.jimi.latest_locations()
         new_tags = self.store.allow([l["imei"] for l in locations if l.get("imei")], "jimi")
@@ -346,21 +440,33 @@ class JimiBridge:
             log.info("%d Tag(s) from the Jimi account added to the allowlist", new_tags)
             self.event("admin", "info", f"{new_tags} Tag(s) from the Jimi account added to the allowlist")
         queued = 0
+        per_tag: dict[str, int] = {}
         for loc in locations:
             imei = loc.get("imei")
             if not imei:
                 continue
             try:
-                queued += await self._sync_device(loc)
+                n = await self._sync_device(loc)
+                queued += n
+                if n:
+                    per_tag[imei] = n
             except Exception as e:  # one device must never stop the others
                 log.exception("[%s] sync failed", imei)
                 self._state(imei).last_error = f"jimi sync: {e}"
                 self.event("poll", "error", f"Jimi sync failed: {e}", imei, coalesce=3600)
         self.last_poll_ok_at = datetime.now(timezone.utc)
         self.last_poll_error = None
-        if queued:
+        if reconcile:
+            self.last_reconcile_at = self.last_poll_ok_at
+            if queued:
+                self.event("poll", "warning", f"Recovered {queued} point(s) the webhook missed, "
+                           f"from the Jimi API ({len(per_tag)} Tag(s))", data={"tags": per_tag})
+            else:
+                self.event("poll", "info", f"Checked the Jimi API ({len(locations)} Tags): "
+                           "nothing missed by the webhook", coalesce=6 * 3600)
+        elif queued:
             self.event("poll", "info", f"Polled the Jimi API: {len(locations)} Tag(s), "
-                       f"{queued} new point(s)")
+                       f"{queued} new point(s)", data={"tags": per_tag})
         else:
             self.event("poll", "info", "Polled the Jimi API: no new points", coalesce=3600)
 
@@ -372,6 +478,10 @@ class JimiBridge:
         imei = loc["imei"]
         st = self._state(imei)
         st.name = loc.get("deviceName") or st.name
+        battery = _num(loc.get("batteryPowerVal")) or _num(loc.get("electQuantity"))
+        self.store.update_jimi(imei, loc.get("deviceName"),
+                               None if loc.get("status") in (None, "") else str(loc["status"]) == "1",
+                               battery, str(loc.get("expireFlag", "1")) == "0")
         if str(loc.get("expireFlag", "1")) == "0":
             st.last_error = "device subscription expired in Jimi"
             return 0
@@ -380,13 +490,20 @@ class JimiBridge:
             return 0
         st.last_gps_time = latest.time
 
+        # what we already hold, from polling (cursor) or from the webhook (stored points)
         cursor = self.store.cursor(imei)
-        if cursor and latest.time <= cursor:
+        stored = self.store.latest_gps_time(imei)
+        if stored and (cursor is None or stored > cursor):
+            cursor = stored
+        if self._recover_since and (cursor is None or self._recover_since < cursor):
+            cursor = self._recover_since          # re-read the outage window
+        elif cursor and latest.time <= cursor:
             return 0
 
         now = datetime.now(timezone.utc)
         begin = (cursor - timedelta(minutes=self.cfg.overlap_minutes) if cursor
                  else now - timedelta(hours=self.cfg.backfill_hours))
+        begin = max(begin, now - MAX_AGE)
         end = now - timedelta(seconds=5)   # Jimi wants end_time strictly in the past
 
         positions: list[Position] = []
@@ -414,14 +531,23 @@ class JimiBridge:
 
     async def _poll_loop(self) -> None:
         announced = False
+        next_reconcile = time.monotonic() + self.cfg.reconcile_first_delay
         while True:
             if not self.polling_active:
                 if not announced:
                     log.info("polling on standby: data now arrives by webhook")
                     announced = True
+                if self._force_reconcile:
+                    self._force_reconcile, next_reconcile = False, 0.0
+                if self.cfg.reconcile_interval > 0 and time.monotonic() >= next_reconcile:
+                    await self._reconcile()
+                    next_reconcile = time.monotonic() + self.cfg.reconcile_interval
+                wait = self.cfg.poll_interval
+                if self.cfg.reconcile_interval > 0:
+                    wait = max(1.0, min(wait, next_reconcile - time.monotonic()))
                 self._poll_now.clear()
                 try:
-                    await asyncio.wait_for(self._poll_now.wait(), self.cfg.poll_interval)
+                    await asyncio.wait_for(self._poll_now.wait(), wait)
                 except asyncio.TimeoutError:
                     pass
                 continue
@@ -446,6 +572,23 @@ class JimiBridge:
     def trigger_poll(self) -> None:
         self._poll_now.set()
 
+    def trigger_reconcile(self, since: datetime | None = None) -> None:
+        """Check the Jimi API now; with `since`, re-read every Tag's history from then."""
+        if since is not None:
+            self._recover_since = max(since, datetime.now(timezone.utc) - MAX_AGE)
+        self._force_reconcile = True
+        self._poll_now.set()
+
+    async def _reconcile(self) -> None:
+        try:
+            await self.poll_once(reconcile=True)
+            self._recover_since = None
+            self.last_poll_error = None
+        except Exception as e:
+            self.last_poll_error = str(e)
+            log.error("Jimi API check failed: %s", e)
+            self.event("poll", "error", f"Jimi API check failed: {e}", coalesce=3600)
+
     # ---------- sending ----------
 
     async def drain(self, imei: str) -> None:
@@ -456,8 +599,8 @@ class JimiBridge:
             await self._drain(imei, st, sent)
         finally:
             if sent:
-                if was in ("not_in_wialon", "network_error"):
-                    self.event("wialon", "info", "Wialon accepts this Tag again", imei)
+                if was == "network_error":
+                    self.event("wialon", "info", "Wialon reachable again", imei)
                 self.event("wialon", "info", f"Delivered {len(sent)} point(s) to Wialon", imei,
                            {"first": min(sent).isoformat(), "last": max(sent).isoformat()})
 
@@ -482,6 +625,7 @@ class JimiBridge:
                             if await self._send_single(conn, msg_id, pos):
                                 sent.append(pos.time)
             except IPSLoginError as e:
+                self._mark_link(imei, NOT_LINKED, str(e))
                 self.store.note_failure(imei, str(e))
                 if st.unit != "not_in_wialon":
                     log.warning("[%s] %s — create a Wialon IPS unit with this unique ID; "
@@ -503,7 +647,9 @@ class JimiBridge:
                 self.event("wialon", "warning", "Wialon IPS server unreachable; will retry", imei,
                            {"error": str(e)}, coalesce=3600)
                 return
+            self._loop_beat = time.monotonic()
             if st.unit != "ok":
+                self._mark_link(imei, LINKED, "delivering")
                 log.info("[%s] delivering to Wialon", imei)
             st.unit, st.backoff, st.last_error = "ok", 0.0, None
             st.last_sent_at = datetime.now(timezone.utc)
@@ -533,6 +679,7 @@ class JimiBridge:
 
     async def _send_loop(self) -> None:
         while True:
+            self._loop_beat = time.monotonic()
             try:
                 self.housekeeping()
                 await self.send_pending()
@@ -555,7 +702,8 @@ class JimiBridge:
             log.exception("could not read the heartbeat")
         self.event("system", "info", f"Bridge started ({self.mode} mode, "
                    f"polling {'on' if self.polling_active else 'off'})")
-        self._tasks = [asyncio.create_task(self._send_loop(), name="wialon-send")]
+        self._tasks = [asyncio.create_task(self._send_loop(), name="wialon-send"),
+                       asyncio.create_task(self._link_loop(), name="wialon-link-check")]
         if self.jimi:
             self._tasks.append(asyncio.create_task(self._poll_loop(), name="jimi-poll"))
 
@@ -569,6 +717,18 @@ class JimiBridge:
             self._heartbeat(clean_stop=True)
         except Exception:
             log.exception("could not write the heartbeat")
+
+    def liveness_problem(self) -> str | None:
+        """Why the bridge is not working (a background task died or the sender is
+        stuck), or None. Drives /health, which the watchdog uses to restart it."""
+        for t in self._tasks:
+            if t.done():
+                exc = None if t.cancelled() else t.exception()
+                return f"background task {t.get_name()} stopped" + (f": {exc!r}" if exc else "")
+        stalled = time.monotonic() - self._loop_beat
+        if self._tasks and stalled > self.cfg.stall_after:
+            return f"sender loop stuck for {stalled:.0f}s"
+        return None
 
     def status(self) -> dict:
         counts = self.store.stats()

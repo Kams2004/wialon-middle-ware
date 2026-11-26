@@ -183,3 +183,28 @@ class IPSGateway:
             self._pinger.cancel()
             self._pinger = None
         await asyncio.gather(*(d.close() for d in self.devices.values()))
+
+
+async def probe_login(host: str, port: int, imei: str, password: str | None = None,
+                      timeout: float = 15.0) -> Response:
+    """Log in once on a separate connection and close it: tells whether Wialon has a
+    Wialon IPS unit for this IMEI, without sending any data."""
+    try:
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
+    except NETWORK_ERRORS as e:
+        raise IPSNetworkError(f"cannot reach {host}:{port}: {e!r}") from e
+    try:
+        writer.write(protocol.login(imei, password))
+        await writer.drain()
+        line = await asyncio.wait_for(reader.readline(), timeout)
+        if not line:
+            raise IPSNetworkError("server closed the connection")
+        return protocol.parse_response(line)
+    except NETWORK_ERRORS as e:
+        raise IPSNetworkError(f"login probe failed: {e!r}") from e
+    finally:
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except NETWORK_ERRORS:
+            pass

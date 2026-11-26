@@ -58,7 +58,24 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_last_ts ON events (last_ts);
 CREATE INDEX IF NOT EXISTS events_imei ON events (imei, last_ts);
+-- registry of every IMEI seen: what Jimi says about it and whether Wialon accepts it
+CREATE TABLE IF NOT EXISTS tags (
+    imei               TEXT PRIMARY KEY,
+    first_seen_at      INTEGER NOT NULL,
+    label              TEXT,
+    jimi_name          TEXT,
+    jimi_seen_at       INTEGER,          -- last time the Jimi API listed it
+    jimi_online        INTEGER,
+    jimi_battery       REAL,
+    jimi_expired       INTEGER,
+    wialon_link        TEXT NOT NULL DEFAULT 'unknown',   -- linked | not_linked | unknown
+    wialon_checked_at  INTEGER,          -- last definitive answer from Wialon
+    wialon_detail      TEXT,
+    wialon_linked_at   INTEGER           -- last time Wialon accepted its login
+);
 """
+
+LINKED, NOT_LINKED, UNKNOWN = "linked", "not_linked", "unknown"
 
 EVENT_KINDS = ("webhook", "poll", "wialon", "system", "admin")
 EVENT_LEVELS = ("info", "warning", "error")
@@ -85,6 +102,27 @@ class Store:
         # every IMEI ever seen through the Jimi API (cursors) is one of our Tags
         self.db.execute("INSERT OR IGNORE INTO allowed_imeis(imei, source, added_at) "
                         "SELECT imei, 'jimi', ? FROM cursors", (int(time.time()),))
+        self._migrate()
+
+    def _migrate(self) -> None:
+        now = int(time.time())
+        # every IMEI we already know gets a registry row
+        self.db.execute("INSERT OR IGNORE INTO tags(imei, first_seen_at) "
+                        "SELECT imei, ? FROM allowed_imeis UNION SELECT imei, ? FROM messages",
+                        (now, now))
+        # link state used to be inferred from the journal
+        for imei, msg in self.last_wialon_outcome().items():
+            link = (LINKED if msg.startswith(("Delivered", "Wialon accepts")) else
+                    NOT_LINKED if "refused the login" in msg else None)
+            if link:
+                self.db.execute("UPDATE tags SET wialon_link=? WHERE imei=? AND wialon_link='unknown'",
+                                (link, imei))
+        # names used to live in kv
+        labels = self.get_json("labels")
+        if labels:
+            for imei, label in labels.items():
+                self.set_label(imei, label)
+            self.db.execute("DELETE FROM kv WHERE key='labels'")
 
     def close(self) -> None:
         self.db.close()
@@ -116,12 +154,15 @@ class Store:
     # is not ours could land in another customer's unit. Only allowed IMEIs are sent.
 
     def allow(self, imeis, source: str) -> int:
+        imeis = list(imeis)
         before = self.db.total_changes
         now = int(time.time())
         with self.db:
             self.db.executemany("INSERT OR IGNORE INTO allowed_imeis(imei, source, added_at) "
                                 "VALUES(?, ?, ?)", [(i, source, now) for i in imeis])
-        return self.db.total_changes - before
+        added = self.db.total_changes - before
+        self.touch_tags(imeis)
+        return added
 
     def disallow(self, imei: str) -> bool:
         return self.db.execute("DELETE FROM allowed_imeis WHERE imei=?", (imei,)).rowcount > 0
@@ -315,9 +356,56 @@ class Store:
                 for t in range(start, int(time.time()) + 1, bucket)]
 
 
+    # ---------- tag registry ----------
+
+    def touch_tags(self, imeis) -> None:
+        now = int(time.time())
+        self.db.executemany("INSERT OR IGNORE INTO tags(imei, first_seen_at) VALUES(?, ?)",
+                            [(i, now) for i in imeis])
+
+    def set_label(self, imei: str, label: str) -> str:
+        """Returns the previous label."""
+        self.touch_tags([imei])
+        old = self.db.execute("SELECT label FROM tags WHERE imei=?", (imei,)).fetchone()[0]
+        self.db.execute("UPDATE tags SET label=? WHERE imei=?", (label or None, imei))
+        return old or ""
+
+    def update_jimi(self, imei: str, name: str | None, online: bool | None,
+                    battery: float | None, expired: bool | None) -> None:
+        self.touch_tags([imei])
+        self.db.execute(
+            "UPDATE tags SET jimi_name=coalesce(?, jimi_name), jimi_seen_at=?, jimi_online=?, "
+            "jimi_battery=coalesce(?, jimi_battery), jimi_expired=? WHERE imei=?",
+            (name or None, int(time.time()), None if online is None else int(online), battery,
+             None if expired is None else int(expired), imei))
+
+    def set_wialon_link(self, imei: str, link: str, detail: str | None = None) -> str:
+        """Record a definitive answer from Wialon. Returns the previous link state."""
+        self.touch_tags([imei])
+        now = int(time.time())
+        prev = self.db.execute("SELECT wialon_link FROM tags WHERE imei=?", (imei,)).fetchone()[0]
+        self.db.execute(
+            "UPDATE tags SET wialon_link=?, wialon_checked_at=?, wialon_detail=?, "
+            "wialon_linked_at = CASE WHEN ?='linked' THEN ? ELSE wialon_linked_at END WHERE imei=?",
+            (link, now, detail, link, now, imei))
+        return prev
+
+    def tags(self) -> dict[str, dict]:
+        cols = ("imei", "first_seen_at", "label", "jimi_name", "jimi_seen_at", "jimi_online",
+                "jimi_battery", "jimi_expired", "wialon_link", "wialon_checked_at", "wialon_detail",
+                "wialon_linked_at")
+        return {r[0]: dict(zip(cols, r)) for r in
+                self.db.execute(f"SELECT {', '.join(cols)} FROM tags")}
+
+    def latest_gps_time(self, imei: str) -> datetime | None:
+        row = self.db.execute("SELECT max(gps_time) FROM messages WHERE imei=?", (imei,)).fetchone()
+        return datetime.fromtimestamp(row[0], timezone.utc) if row and row[0] else None
+
+
 def _point(payload: str, status: str) -> dict:
     d = json.loads(payload)
     p = d.get("params") or {}
     return {"t": d["time"], "lat": d.get("lat"), "lon": d.get("lon"), "speed": d.get("speed"),
             "course": d.get("course"), "status": status, "pos_type": p.get("pos_type"),
             "confidence": p.get("confidence"), "battery": p.get("battery")}
+

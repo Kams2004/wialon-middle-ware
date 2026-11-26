@@ -13,3 +13,5 @@ PY
 docker cp wialon-middleware:/app/data/backup.tmp "backups/$name"
 $COMPOSE exec -T middleware rm -f /app/data/backup.tmp
 echo "saved backups/$name"
+# keep two weeks of backups
+find backups -name 'bridge-*.db' -mtime +14 -delete

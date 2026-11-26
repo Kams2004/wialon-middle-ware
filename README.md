@@ -46,7 +46,9 @@ cp .env.example .env && nano .env   # fill in credentials + API_KEY (openssl ran
 | `./scripts/webhook-url.sh` | The URL to give Jimi |
 | `./scripts/poll-now.sh` | Poll Jimi immediately (poll mode only) |
 | `./scripts/backup-db.sh` | Copy the outbox database to `backups/` |
-| `docker compose restart` / `docker compose down` | Restart / stop (data is kept in the `bridge-data` volume) |
+| `./scripts/maintenance.sh on` / `off` | Stop / start on purpose (pauses the watchdog) |
+| `./scripts/enable-watchdog.sh` | Install the watchdog and nightly backup cron jobs |
+| `docker compose restart` | Restart (data is kept in the `bridge-data` volume) |
 
 - The service listens on `127.0.0.1:8000` of the VPS only. To call it from outside, set
   `BIND_ADDRESS=0.0.0.0` in `.env` (and keep `API_KEY` set), or put a reverse proxy with HTTPS in front.
@@ -54,26 +56,45 @@ cp .env.example .env && nano .env   # fill in credentials + API_KEY (openssl ran
 - Run **one** instance per Jimi account. Two copies would compete for the Jimi token and send everything twice.
 - Outgoing access needed: `eu-open.tracksolidpro.com:443`, `hst-api.wialon.com:443`, `193.193.165.165:20332`.
 
-## Monitoring page (`/monitor`)
+## Monitoring dashboard (`monitor-web/`)
 
-A dashboard served by the bridge itself: a live OpenStreetMap map of every Tag (colored by
-whether Wialon accepts it), each Tag's track, what was received from Jimi and delivered to Wialon,
-the queue, Wialon's units, and an **activity journal** of everything the bridge did: every Jimi push
-(sender, points per Tag, invalid records), polls, Wialon logins and deliveries, refused logins,
-network errors, allowlist and name changes, start/stop, and how long the service was down after
-a restart. From the page you can name Tags, add/remove them from the allowlist and resume polling.
+A separate Next.js project, deployed as the `monitor-web` service next to the bridge
+(see [monitor-web/README.md](monitor-web/README.md)). It shows a live OpenStreetMap map of every
+Tag, each Tag's track, the **Tag registry** (for every Tag: what Jimi reports, whether Wialon
+accepts it, whether it communicates), throughput, and the bridge's **activity journal**: every Jimi
+push, Jimi API check, Wialon login and delivery, refused login, network error, allowlist and name
+change, start/stop, and how long the service was down. From it you can check Wialon links, recover
+missed data from Jimi, name Tags, change the allowlist and resume polling.
 
-The page itself holds no data; its API calls need the `API_KEY` (asked once, kept in the browser).
-The service only listens on the VPS, so open it through an SSH tunnel from your computer:
+It listens on `127.0.0.1:3000` of the VPS; open it through an SSH tunnel:
 
 ```bash
-ssh -N -L 8000:127.0.0.1:8000 <user>@<vps>      # keep this running
-# then browse to http://localhost:8000/monitor
+ssh -N -L 3000:127.0.0.1:3000 <user>@<vps>      # keep this running, then http://localhost:3000
 ```
 
+The password is `MONITOR_PASSWORD` in `.env` (`deploy.sh` creates one if it is missing). The
+bridge's `API_KEY` stays on the server: the dashboard calls the bridge's `/monitor/api/*` itself.
+
+## Safety nets
+
+- **Tag registry and Wialon link check.** Every Tag has a stored Wialon link state: *linked* (Wialon
+  accepted its login), *not linked* (refused: no Wialon IPS unit with this unique ID) or *not checked*.
+  It is updated by every delivery and refusal, and every `BRIDGE_LINK_CHECK_HOURS` (6) the bridge
+  tests each allowed Tag's login on a separate connection without sending data. Only allowlisted
+  IMEIs are ever tested. When a Tag becomes linked, its waiting points are sent at once.
+- **Missed-data recovery.** Jimi never re-sends a failed push. In webhook mode with Jimi API
+  credentials, every `BRIDGE_RECONCILE_MINUTES` (30) and 20 s after every start the bridge compares
+  each Tag's latest point in the Jimi API with what it holds and fetches the gap from the track
+  history (up to 30 days), so an outage no longer loses data.
+- **Health.** `/health` returns 503 when a background task died or the sender loop is stuck.
+- **Watchdog.** `./scripts/enable-watchdog.sh` installs two cron jobs: every 2 minutes
+  `scripts/watchdog.sh` starts any stopped service (even after a manual `docker stop`) and restarts
+  any unhealthy one (log in `watchdog.log`); every night at 03:30 a database backup (14 kept).
+  To stop on purpose: `./scripts/maintenance.sh on` (and `off` to restart), otherwise the
+  watchdog starts everything again within 2 minutes.
+
 History kept: delivered points `BRIDGE_KEEP_SENT_DAYS` (30), undelivered points 30 days,
-journal `BRIDGE_EVENT_DAYS` (30). Map tiles come from openstreetmap.org and the map library
-(Leaflet) from unpkg.com, so the browser needs internet access.
+journal `BRIDGE_EVENT_DAYS` (30).
 
 ## Local development
 
