@@ -8,9 +8,12 @@ export async function proxy(request: NextRequest) {
   if (pathname.startsWith("/api/")) {
     return NextResponse.json({ detail: "not signed in" }, { status: 401 });
   }
-  // a relative Location: behind Apache, request.url says http://, the visitor uses https://
-  const next = pathname !== "/" ? `?next=${encodeURIComponent(pathname + search)}` : "";
-  return new NextResponse(null, { status: 307, headers: { Location: `/login${next}` } });
+  // the address the visitor used: behind Apache, request.url says http://127.0.0.1:3000
+  const proto = request.headers.get("x-forwarded-proto") ?? request.nextUrl.protocol.replace(":", "");
+  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host") ?? request.nextUrl.host;
+  const login = new URL(`${proto}://${host}/login`);
+  if (pathname !== "/") login.searchParams.set("next", pathname + search);
+  return NextResponse.redirect(login);
 }
 
 export const config = {
