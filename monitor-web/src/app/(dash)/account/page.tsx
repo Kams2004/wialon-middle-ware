@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ROLE_INFO, useSession } from "@/components/Session";
+import { PasswordInput } from "@/components/PasswordInput";
 import { Card, Pill, toast } from "@/components/ui";
 import { bridge } from "@/lib/api";
 import { fmtDateTime } from "@/lib/format";
@@ -60,12 +61,12 @@ export default function AccountPage() {
         <Card title="Change password" sub="Signs you out on every other device.">
           <form className="controls" onSubmit={submit}>
             <label className="field"><span>Current password</span>
-              <input type="password" required autoComplete="current-password" value={f.current} onChange={(e) => setF({ ...f, current: e.target.value })} /></label>
+              <PasswordInput required autoComplete="current-password" value={f.current} onChange={(e) => setF({ ...f, current: e.target.value })} /></label>
             <label className="field"><span>New password</span>
-              <input type="password" required minLength={8} autoComplete="new-password" value={f.new} onChange={(e) => setF({ ...f, new: e.target.value })} />
+              <PasswordInput required minLength={8} autoComplete="new-password" value={f.new} onChange={(e) => setF({ ...f, new: e.target.value })} />
               <small className="muted">At least 8 characters.</small></label>
             <label className="field"><span>Repeat the new password</span>
-              <input type="password" required minLength={8} autoComplete="new-password" value={f.confirm} onChange={(e) => setF({ ...f, confirm: e.target.value })} /></label>
+              <PasswordInput required minLength={8} autoComplete="new-password" value={f.confirm} onChange={(e) => setF({ ...f, confirm: e.target.value })} /></label>
             <p className="login-error" role="alert">{error}</p>
             <div><button className="btn btn-primary" disabled={busy}>{busy ? "Saving…" : "Change password"}</button></div>
           </form>

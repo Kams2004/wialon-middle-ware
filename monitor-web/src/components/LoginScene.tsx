@@ -40,10 +40,6 @@ export function LoginScene() {
           <stop offset="0" stopColor="#1d5fb8" stopOpacity=".55" />
           <stop offset="1" stopColor="#1d5fb8" stopOpacity="0" />
         </radialGradient>
-        <linearGradient id="sc-hub" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#3b95f2" />
-          <stop offset="1" stopColor="#00b894" />
-        </linearGradient>
         <pattern id="sc-dots" width="22" height="22" patternUnits="userSpaceOnUse">
           <circle cx="1" cy="1" r="1" fill="#9fc3ff" fillOpacity=".09" />
         </pattern>
@@ -92,7 +88,7 @@ export function LoginScene() {
       <g transform={`translate(${HUB.x} ${HUB.y})`}>
         <circle r="44" className="sc-ring" />
         <circle r="44" className="sc-ring" style={{ animationDelay: "1.2s" }} />
-        <rect x="-26" y="-26" width="52" height="52" rx="15" fill="url(#sc-hub)" className="sc-hub" />
+        <rect x="-26" y="-26" width="52" height="52" rx="15" className="sc-hub" />
         <path d="M -10 1 L -3 8 L 11 -7" className="sc-check" />
         <text x="40" y="5" className="sc-node-label">Tag Bridge</text>
       </g>
