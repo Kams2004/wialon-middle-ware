@@ -24,8 +24,12 @@ interface Props {
   selected?: number | null;        // index in `track` of the highlighted point
   onPick?: (index: number) => void; // a point of the track was clicked
   showPoints?: boolean;            // draw every point of the track (default true)
+  pathMode?: PathMode;             // the line of the route: whole, up to the selected point, or none
+  flyTo?: boolean;                 // zoom right onto the selected point (a click), not just keep it in view
   className?: string;
 }
+
+export type PathMode = "full" | "progress" | "none";
 
 const pointTip = (p: Position) => {
   const s = POINT[p.status] ?? POINT.pending;
@@ -33,7 +37,8 @@ const pointTip = (p: Position) => {
     (p.speed != null ? ` · ${esc(p.speed)} km/h` : "") + `<br><span class="tip-coord">${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}</span>`;
 };
 
-export default function TagMap({ devices, focus, track, onSelect, selected = null, onPick, showPoints = true, className = "" }: Props) {
+export default function TagMap({ devices, focus, track, onSelect, selected = null, onPick, showPoints = true,
+  pathMode = "full", flyTo = false, className = "" }: Props) {
   const el = useRef<HTMLDivElement>(null);
   const L = useRef<typeof Leaflet | null>(null);
   const map = useRef<Leaflet.Map | null>(null);
@@ -48,6 +53,7 @@ export default function TagMap({ devices, focus, track, onSelect, selected = nul
   // create the map once
   useEffect(() => {
     let cancelled = false;
+    let ro: ResizeObserver | null = null;
     (async () => {
       const lib = (await import("leaflet")).default;
       if (cancelled || !el.current || map.current) return;
@@ -79,12 +85,18 @@ export default function TagMap({ devices, focus, track, onSelect, selected = nul
       map.current = m;
       layers.current = { tags, track: tr, sel, units, canvas: lib.canvas({ padding: 0.5 }) };
       setReady(true);
-      const ro = new ResizeObserver(() => m.invalidateSize());
+      ro = new ResizeObserver(() => { if (map.current === m) m.invalidateSize(); });
       ro.observe(el.current);
     })();
     const onTheme = () => setThemeTick((t) => t + 1);
     window.addEventListener("themechange", onTheme);
-    return () => { cancelled = true; window.removeEventListener("themechange", onTheme); map.current?.remove(); map.current = null; };
+    return () => {
+      cancelled = true;
+      ro?.disconnect();
+      window.removeEventListener("themechange", onTheme);
+      map.current?.remove();
+      map.current = null;
+    };
   }, []);
 
   // Tag markers
@@ -134,7 +146,8 @@ export default function TagMap({ devices, focus, track, onSelect, selected = nul
   // track of the focused Tag: dim full path, bright travelled part, start (A) and end (B)
   const trackKey = track ? `${track.length}:${track[0]?.t}:${track[track.length - 1]?.t}` : "";
   const lastFit = useRef("");
-  const upto = selected ?? (track ? track.length - 1 : -1);
+  // only the "progress" line depends on the selection: other modes do not redraw when it moves
+  const upto = pathMode === "progress" ? selected ?? (track ? track.length - 1 : -1) : -1;
   useEffect(() => {
     const lib = L.current, m = map.current, ls = layers.current;
     if (!ready || !lib || !m || !ls) return;
@@ -142,15 +155,18 @@ export default function TagMap({ devices, focus, track, onSelect, selected = nul
     if (!track?.length) return;
     const latlngs = track.map((p) => [p.lat, p.lon] as [number, number]);
     const accent = cssColor("var(--accent)");
-    if (latlngs.length > 1) {
-      lib.polyline(latlngs, { color: accent, weight: 3, opacity: 0.28, lineJoin: "round" }).addTo(ls.track);
+    if (latlngs.length > 1 && pathMode === "full") {
+      lib.polyline(latlngs, { color: accent, weight: 3.5, opacity: 0.8, lineJoin: "round" }).addTo(ls.track);
+    } else if (latlngs.length > 1 && pathMode === "progress") {
+      lib.polyline(latlngs, { color: accent, weight: 3, opacity: 0.25, lineJoin: "round" }).addTo(ls.track);
       lib.polyline(latlngs.slice(0, upto + 1), { color: accent, weight: 4, opacity: 0.9, lineJoin: "round" }).addTo(ls.track);
     }
     if (showPoints) {
       track.forEach((p, i) => {
         const s = POINT[p.status] ?? POINT.pending;
         lib.circleMarker([p.lat, p.lon], {
-          renderer: ls.canvas, radius: 4.5, color: "#fff", weight: 1.5, fillColor: cssColor(s.color), fillOpacity: i <= upto ? 1 : 0.45,
+          renderer: ls.canvas, radius: 4.5, color: "#fff", weight: 1.5, fillColor: cssColor(s.color),
+          fillOpacity: pathMode !== "progress" || i <= upto ? 1 : 0.45,
         }).bindTooltip(pointTip(p), { direction: "top" }).on("click", () => pick.current?.(i)).addTo(ls.track);
       });
     }
@@ -171,7 +187,7 @@ export default function TagMap({ devices, focus, track, onSelect, selected = nul
       fitted.current = focus ?? "*";
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trackKey, ready, focus, themeTick, upto, showPoints]);
+  }, [trackKey, ready, focus, themeTick, upto, showPoints, pathMode]);
 
   // the selected point: a ring, its details, and the map moves to it
   useEffect(() => {
@@ -187,8 +203,9 @@ export default function TagMap({ devices, focus, track, onSelect, selected = nul
     }).addTo(ls.sel);
     lib.tooltip({ direction: "top", offset: [0, -16], permanent: true, className: "sel-tip" })
       .setLatLng(ll).setContent(`<span class="sel-n">#${selected! + 1}</span> ${pointTip(p)}`).addTo(ls.sel);
-    if (m.getZoom() < 15) m.setView(ll, 16);
-    else if (!m.getBounds().pad(-0.15).contains(ll)) m.panTo(ll);
+    if (flyTo) m.flyTo(ll, Math.max(m.getZoom(), 17), { duration: 0.6 });        // a click: show exactly where
+    else if (m.getZoom() < 15) m.setView(ll, 16);
+    else if (!m.getBounds().pad(-0.15).contains(ll)) m.panTo(ll);              // replay: keep it in view
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, trackKey, ready, themeTick]);
 

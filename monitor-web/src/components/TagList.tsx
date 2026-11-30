@@ -7,7 +7,8 @@ import { ago, fmtN } from "@/lib/format";
 import { TONE_COLOR, deviceTone, needsAttention } from "@/lib/status";
 import type { Device } from "@/lib/types";
 
-export function TagList({ devices, selected }: { devices: Device[]; selected?: string | null }) {
+/** With `onPick`, a click shows the Tag's route on the same page (Ctrl/⌘-click still opens its page). */
+export function TagList({ devices, selected, onPick }: { devices: Device[]; selected?: string | null; onPick?: (imei: string) => void }) {
   const [q, setQ] = useState("");
   const [f, setF] = useState("all");
   useNow();
@@ -37,7 +38,13 @@ export function TagList({ devices, selected }: { devices: Device[]; selected?: s
       <ul className="tag-list">
         {list.map((d) => (
           <li key={d.imei}>
-            <Link href={`/tags/${d.imei}`} className={`tag-row${selected === d.imei ? " sel" : ""}`}>
+            <Link href={`/tags/${d.imei}`} className={`tag-row${selected === d.imei ? " sel" : ""}`}
+              aria-current={selected === d.imei ? "true" : undefined}
+              onClick={(e) => {
+                if (!onPick || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                e.preventDefault();
+                onPick(d.imei);
+              }}>
               <Dot color={TONE_COLOR[deviceTone(d)]} />
               <div className="tag-main">
                 <div className="tag-name">{d.name}</div>

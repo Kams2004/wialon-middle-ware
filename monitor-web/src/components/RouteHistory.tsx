@@ -1,10 +1,12 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "./Icon";
 import { useOverview } from "./OverviewProvider";
-import { Card, Seg } from "./ui";
+import type { PathMode } from "./TagMap";
+import { Card, LinkPill, Seg } from "./ui";
 import { bridge } from "@/lib/api";
 import { fmtFull, fmtN, span, toLocalInput } from "@/lib/format";
 import { POINT } from "@/lib/status";
@@ -21,8 +23,14 @@ const SPEEDS = [1, 4, 16] as const;
 export interface Period { start: number; end: number }
 
 /** The Tag's route over a period: filters, map, list of positions, replay. */
-export function RouteHistory({ device, onHistory, selectRef }:
-  { device: Device; onHistory?: (h: History | null) => void; selectRef?: React.MutableRefObject<((t: number) => void) | null> }) {
+export function RouteHistory({ device, onHistory, selectRef, others, onPickTag, onClose }: {
+  device: Device;
+  onHistory?: (h: History | null) => void;
+  selectRef?: React.MutableRefObject<((t: number) => void) | null>;
+  others?: Device[];                     // overview: keep every Tag on the map
+  onPickTag?: (imei: string) => void;    // overview: a click on another Tag switches to it
+  onClose?: () => void;                  // overview: back to the live map
+}) {
   const { tick } = useOverview();
   const [preset, setPreset] = useState<Preset>("24h");
   const [from, setFrom] = useState(() => toLocalInput(Date.now() - 86400_000));
@@ -37,6 +45,8 @@ export function RouteHistory({ device, onHistory, selectRef }:
   const [speed, setSpeed] = useState<(typeof SPEEDS)[number]>(4);
   const [newestFirst, setNewestFirst] = useState(false);
   const [showPoints, setShowPoints] = useState(true);
+  const [pathMode, setPathMode] = useState<PathMode>("full");
+  const [fly, setFly] = useState(false);       // zoom onto the selected point (a click), or only keep it in view
   const selectedId = useRef<number | null>(null);
 
   const period = useCallback((): Period => {
@@ -69,7 +79,8 @@ export function RouteHistory({ device, onHistory, selectRef }:
   }, [device.imei, period, types, statuses, liveTick]);
 
   const points = useMemo(() => data?.points ?? [], [data]);
-  const select = useCallback((i: number | null) => {
+  const select = useCallback((i: number | null, zoom = false) => {
+    setFly(zoom);
     setSelected(i);
     selectedId.current = i == null ? null : points[i]?.id ?? null;
   }, [points]);
@@ -79,13 +90,14 @@ export function RouteHistory({ device, onHistory, selectRef }:
     if (!selectRef) return;
     selectRef.current = (t: number) => {
       const i = points.findIndex((p) => p.t >= t);
-      if (i >= 0) { setPlaying(false); select(i); document.getElementById("route")?.scrollIntoView({ behavior: "smooth", block: "start" }); }
+      if (i >= 0) { setPlaying(false); select(i, true); document.getElementById("route")?.scrollIntoView({ behavior: "smooth", block: "start" }); }
     };
   }, [points, select, selectRef]);
 
   // replay
   useEffect(() => {
     if (!playing) return;
+    setFly(false);
     const id = setInterval(() => setSelected((cur) => (cur == null || cur >= points.length - 1 ? 0 : cur + 1)), 900 / speed);
     return () => clearInterval(id);
   }, [playing, speed, points]);
@@ -118,15 +130,21 @@ export function RouteHistory({ device, onHistory, selectRef }:
 
   const available = Object.entries(data?.available_types ?? {}).sort((a, b) => b[1] - a[1]);
   const sel = selected != null ? points[selected] : null;
-  const fallback: Device[] = points.length ? [] : [device];   // no route: show the last known position
+  // the page of one Tag shows only its route (or its last position when there is none); the overview keeps every Tag
+  // (its own live pin is left out while the route is drawn: B marks where it ended)
+  const mapDevices: Device[] = points.length ? (others ?? []).filter((o) => o.imei !== device.imei) : (others ?? [device]);
 
   return (
-    <Card className="route-card" title={<span id="route">Route history</span>}
-      sub={data ? `${fmtN(data.total)} position${data.total === 1 ? "" : "s"} · ${fmtFull(data.start)} → ${fmtFull(data.end)}` : "Loading…"}
+    <Card className="route-card"
+      title={others ? <span id="route" className="route-title"><span className="route-title-name">{device.name}</span><LinkPill link={device.wialon.link} /></span>
+        : <span id="route">Route history</span>}
+      sub={data ? `${others ? "Route history · " : ""}${fmtN(data.total)} position${data.total === 1 ? "" : "s"} · ${fmtFull(data.start)} → ${fmtFull(data.end)}` : "Loading…"}
       actions={
         <div className="route-actions">
           <button className="btn btn-sm" onClick={exportCsv} disabled={!points.length} title="Download these positions as CSV">
             <Icon name="down" />CSV</button>
+          {others && <Link className="btn btn-sm" href={`/tags/${device.imei}`}>Tag page<Icon name="chevron" /></Link>}
+          {onClose && <button className="icon-btn" onClick={onClose} title="Back to the live map of all Tags" aria-label="Close the route"><Icon name="x" /></button>}
         </div>}>
       <div className="route-filters">
         <div className="rf-group">
@@ -171,8 +189,9 @@ export function RouteHistory({ device, onHistory, selectRef }:
 
       <div className="route-body">
         <div className="route-map">
-          <TagMap devices={fallback} focus={device.imei} track={points as Position[]} selected={selected}
-            onPick={(i) => { setPlaying(false); select(i); }} showPoints={showPoints} className="map-route" />
+          <TagMap devices={mapDevices} focus={device.imei} track={points as Position[]} selected={selected}
+            onPick={(i) => { setPlaying(false); select(i, true); }} onSelect={onPickTag} showPoints={showPoints}
+            pathMode={pathMode} flyTo={fly} className="map-route" />
           {loading && <div className="route-loading"><span className="spinner dark" />Loading positions…</div>}
           {!loading && data && !points.length && (
             <div className="route-empty"><Icon name="map" /><b>No position in this period</b>
@@ -182,12 +201,16 @@ export function RouteHistory({ device, onHistory, selectRef }:
             <span><i className="route-key start">A</i>Start</span>
             <span><i className="route-key finish">B</i>End</span>
             {STATUSES.map((s) => <span key={s}><i className="dot" style={{ background: POINT[s].color }} />{POINT[s].label}</span>)}
-            <label className="toggle"><input type="checkbox" checked={showPoints} onChange={(e) => setShowPoints(e.target.checked)} />Points</label>
+            <span className="legend-controls">
+              <Seg label="Route line" value={pathMode} onChange={setPathMode}
+                options={[["full", "Whole route"], ["progress", "Up to the point"], ["none", "No line"]]} />
+              <label className="toggle"><input type="checkbox" checked={showPoints} onChange={(e) => setShowPoints(e.target.checked)} />Points</label>
+            </span>
           </div>
         </div>
 
         <PositionList points={points} selected={selected} newestFirst={newestFirst} setNewestFirst={setNewestFirst}
-          onSelect={(i) => { setPlaying(false); select(i); }} />
+          onSelect={(i) => { setPlaying(false); select(i, true); }} />
       </div>
 
       <div className="replay" aria-label="Replay the route">

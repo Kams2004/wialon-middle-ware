@@ -515,6 +515,14 @@ table.users select { height: 32px; }
 
 /* ---------- Tag page: route history ---------- */
 #route { scroll-margin-top: 130px; }
+.route-title { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.route-title-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.route-actions { display: flex; align-items: center; gap: 6px; }
+.route-actions .btn .icon { width: 14px; height: 14px; }
+.legend-controls { display: inline-flex; align-items: center; gap: 12px; margin-left: auto; }
+.legend-controls .toggle { margin-left: 0; }
+.grid-top .route-body { grid-template-columns: minmax(0, 1fr) 300px; }
+.grid-top .route-filters { gap: 8px 16px; }
 .route-filters { display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; padding: 2px 18px 14px; }
 .rf-group { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .rf-label { font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--text-3); }
