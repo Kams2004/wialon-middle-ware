@@ -1,21 +1,19 @@
 "use client";
 
-import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useRef, useState } from "react";
 import { ActivityFeed } from "@/components/ActivityFeed";
+import { CommStats } from "@/components/CommStats";
 import { Icon } from "@/components/Icon";
 import { LoadingState } from "@/components/Loading";
 import { useOverview } from "@/components/OverviewProvider";
+import { RouteHistory } from "@/components/RouteHistory";
 import { useSession } from "@/components/Session";
-import { Card, CommPill, LinkPill, Pill, Seg, toast, useNow } from "@/components/ui";
+import { Card, CommPill, LinkPill, Pill, toast, useNow } from "@/components/ui";
 import { bridge } from "@/lib/api";
 import { ago, duration, fmtDateTime, fmtN } from "@/lib/format";
-import { POINT } from "@/lib/status";
-import type { Device, Position } from "@/lib/types";
-
-const TagMap = dynamic(() => import("@/components/TagMap"), { ssr: false, loading: () => <div className="map map-loading" /> });
+import type { Device, History } from "@/lib/types";
 
 function Advice({ d, maxPendingDays }: { d: Device; maxPendingDays: number }) {
   if (!d.allowed) {
@@ -47,20 +45,13 @@ function Advice({ d, maxPendingDays }: { d: Device; maxPendingDays: number }) {
 
 export default function TagPage() {
   const { imei } = useParams<{ imei: string }>();
-  const { data, refresh, tick } = useOverview();
+  const { data, refresh } = useOverview();
   const { can } = useSession();
-  const [hours, setHours] = useState(24);
-  const [track, setTrack] = useState<Position[] | null>(null);
+  const [history, setHistory] = useState<History | null>(null);
+  const selectAt = useRef<((t: number) => void) | null>(null);
   const [label, setLabel] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   useNow();
-
-  useEffect(() => {
-    let off = false;
-    bridge<{ points: Position[] }>(`monitor/api/tags/${imei}/track?hours=${hours}`)
-      .then((r) => { if (!off) setTrack(r.points); }).catch(() => {});
-    return () => { off = true; };
-  }, [imei, hours, tick]);
 
   if (!data) return <LoadingState />;
   const d = data.devices.find((x) => x.imei === imei);
@@ -93,7 +84,6 @@ export default function TagPage() {
     });
   };
 
-  const range = { 6: "6 hours", 24: "24 hours", 168: "7 days", 720: "30 days" }[hours as 6 | 24 | 168 | 720];
   const F = ({ k, children }: { k: string; children: React.ReactNode }) => <><dt>{k}</dt><dd>{children}</dd></>;
   const p = d.position;
 
@@ -115,18 +105,10 @@ export default function TagPage() {
 
       <Advice d={d} maxPendingDays={data.max_pending_days} />
 
-      <div className="grid-tag">
-        <Card title="Track" sub={track ? `${fmtN(track.length)} stored point${track.length === 1 ? "" : "s"} in the last ${range}` : "Loading…"}
-          actions={<Seg label="Track period" value={hours} onChange={setHours} options={[[6, "6 h"], [24, "24 h"], [168, "7 d"], [720, "30 d"]]} />}
-          className="map-card">
-          <TagMap devices={data.devices} focus={imei} track={track} />
-          <div className="map-legend">
-            {Object.values(POINT).map((s) => <span key={s.label}><i className="dot" style={{ background: s.color }} />{s.label}</span>)}
-            <span><i className="line-key" />Path</span>
-          </div>
-        </Card>
+      <RouteHistory device={d} onHistory={setHistory} selectRef={selectAt} />
+      <CommStats history={history} onGap={(t) => selectAt.current?.(t)} />
 
-        <div className="stack">
+      <div className="info-grid">
           <Card title="Wialon">
             <dl className="facts">
               <F k="Link"><LinkPill link={d.wialon.link} /></F>
@@ -173,7 +155,6 @@ export default function TagPage() {
               </div>
             </div>
           </Card>}
-        </div>
       </div>
 
       <Card title="Activity of this Tag" sub="Pushes that carried it, Wialon logins and deliveries, changes">

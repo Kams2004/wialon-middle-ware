@@ -9,7 +9,7 @@ const IMEI = "\\d{5,20}";
 const USER = "[a-z0-9][a-z0-9._-]{1,31}";
 const ALLOWED: Array<[string, RegExp]> = [
   ["GET", /^monitor\/api\/(overview|events|throughput|wialon\/units|me|users)$/],
-  ["GET", new RegExp(`^monitor/api/tags/${IMEI}(/track)?$`)],
+  ["GET", new RegExp(`^monitor/api/tags/${IMEI}(/track|/history)?$`)],
   ["PUT", new RegExp(`^monitor/api/tags/${IMEI}/label$`)],
   ["POST", /^monitor\/api\/(wialon\/check|reconcile|users)$/],
   ["PATCH", new RegExp(`^monitor/api/users/${USER}$`)],

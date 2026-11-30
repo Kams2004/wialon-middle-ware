@@ -45,3 +45,40 @@ export interface BridgeEvent {
 }
 
 export interface WialonUnit { id: number; name: string; last_message_at: number | null; lat: number | null; lon: number | null }
+
+/** one stored position in a Tag's history */
+export interface HistoryPoint extends Position {
+  id: number;
+  rx: number | null;        // when the bridge received it
+  sent_at: number | null;   // when Wialon accepted it
+}
+
+export interface Summary { avg: number; median: number; p90: number; max: number; n: number }
+
+export interface HistoryStats {
+  count: number;
+  first_t: number | null;
+  last_t: number | null;
+  interval: Summary | null;
+  longest_gaps: Array<{ seconds: number; from: number; to: number }>;
+  silent_at_end: number;
+  distribution: Array<{ label: string; count: number }>;
+  by_hour: number[];
+  by_day: Array<{ day: number; count: number }>;
+  distance_m: number;
+  jimi_delay: Summary | null;
+  wialon_delay: Summary | null;
+  types: Record<string, number>;
+  statuses: Record<string, number>;
+}
+
+export interface History {
+  imei: string;
+  start: number;
+  end: number;
+  total: number;
+  truncated: boolean;
+  available_types: Record<string, number>;
+  stats: HistoryStats;
+  points: HistoryPoint[];
+}

@@ -44,3 +44,22 @@ export function dayLabel(ms: number): string {
 }
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${fmtN(n)} ${n === 1 ? one : many}`;
+
+/** a length of time in seconds, compact: "45 s", "7.2 min", "1 h 12 min", "2 d 3 h" */
+export function span(sec: number | null | undefined): string {
+  if (sec == null) return "—";
+  const s = Math.max(0, sec);
+  if (s < 60) return `${Math.round(s)} s`;
+  if (s < 3600) { const m = s / 60; return `${m < 10 ? m.toFixed(1).replace(/\.0$/, "") : Math.round(m)} min`; }
+  if (s < 86400) { const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60); return m ? `${h} h ${m} min` : `${h} h`; }
+  const d = Math.floor(s / 86400), h = Math.round((s % 86400) / 3600);
+  return h ? `${d} d ${h} h` : `${d} d`;
+}
+
+export const fmtFull = (v: number | null | undefined) => {
+  const ms = toMs(v);
+  return ms == null ? "—" : new Date(ms).toLocaleString([], { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+};
+
+/** a Date as the value of an <input type="datetime-local"> (local time) */
+export const toLocalInput = (ms: number) => new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16);

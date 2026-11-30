@@ -343,6 +343,12 @@ class Store:
             rows = [rows[int(i * step)] for i in range(limit - 1)] + [rows[-1]]
         return [_point(p, s) for p, s in rows]
 
+    def history_rows(self, imei: str, start: int, end: int) -> list[tuple]:
+        """Raw stored messages of one IMEI between two times, oldest first (see history.point)."""
+        return self.db.execute(
+            "SELECT id, gps_time, payload, status, created_at, sent_at FROM messages "
+            "WHERE imei=? AND gps_time BETWEEN ? AND ? ORDER BY gps_time", (imei, start, end)).fetchall()
+
     def throughput(self, since: int, bucket: int) -> list[dict]:
         """Points received and delivered per time bucket since `since`."""
         series: dict[int, dict] = {}

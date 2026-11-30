@@ -5,7 +5,9 @@ server-side, so the key never reaches the browser.
 """
 from __future__ import annotations
 
+import asyncio
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Callable
 
@@ -13,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from .accounts import need
+from . import history
 from .bridge import JimiBridge
 from .remote_api import WialonRemoteAPI
 from .store import EVENT_KINDS, EVENT_LEVELS, LINKED, NOT_LINKED
@@ -181,6 +184,33 @@ def build_router(get_bridge: Callable[[], JimiBridge | None],
     async def track(imei: str, hours: float = Query(24, gt=0, le=24 * 90)):
         since = int(time.time() - hours * 3600)
         return {"imei": imei, "points": bridge().store.track(imei, since)}
+
+    @router.get("/tags/{imei}/history")
+    async def tag_history(imei: str,
+                          start: float | None = Query(None, description="Unix seconds; default 24 h before end"),
+                          end: float | None = Query(None, description="Unix seconds; default now"),
+                          types: list[str] = Query([], description="Position types to keep (GPS, WIFI, LBS…)"),
+                          status: list[str] = Query([], description="pending | sent | rejected | expired"),
+                          tz: int = Query(0, ge=-14 * 60, le=14 * 60, description="Viewer's UTC offset, minutes")):
+        """Every stored position of a Tag in a period, filtered, with communication statistics."""
+        _valid_imei(imei)
+        end_t = int(end if end is not None else time.time())
+        start_t = int(start if start is not None else end_t - DAY)
+        if start_t >= end_t:
+            raise HTTPException(422, "start must be before end")
+        if end_t - start_t > 92 * DAY:
+            raise HTTPException(422, "at most 92 days at a time")
+        rows = await asyncio.to_thread(bridge().store.history_rows, imei, start_t, end_t)
+        every = [history.point(r) for r in rows]
+        available = dict(Counter(p["pos_type"] or "unknown" for p in every))
+        wanted_types, wanted_status = set(types), set(status)
+        points = [p for p in every
+                  if (not wanted_types or (p["pos_type"] or "unknown") in wanted_types)
+                  and (not wanted_status or p["status"] in wanted_status)]
+        shown = history.thin(points)
+        return {"imei": imei, "start": start_t, "end": end_t, "total": len(points),
+                "truncated": len(shown) < len(points), "available_types": available,
+                "stats": history.stats(points, start_t, end_t, tz), "points": shown}
 
     @router.get("/throughput")
     async def throughput(hours: int = Query(24, ge=1, le=24 * 30)):
