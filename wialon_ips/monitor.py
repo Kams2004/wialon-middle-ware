@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from .accounts import need
 from . import history
 from .bridge import JimiBridge
+from .geocode import Geocoder
 from .remote_api import WialonRemoteAPI
 from .store import EVENT_KINDS, EVENT_LEVELS, LINKED, NOT_LINKED
 
@@ -26,6 +27,10 @@ PREFIX = "/monitor/api"
 
 class Label(BaseModel):
     label: str = Field("", max_length=80)
+
+
+class Places(BaseModel):
+    points: list[tuple[float, float]] = Field(..., max_length=300, description="[[lat, lon], …]")
 
 
 class LinkCheck(BaseModel):
@@ -91,7 +96,8 @@ def device_view(b: JimiBridge, imei: str, now: float, tag: dict, summary: dict,
 
 
 def build_router(get_bridge: Callable[[], JimiBridge | None],
-                 get_api: Callable[[], WialonRemoteAPI | None], info: dict) -> APIRouter:
+                 get_api: Callable[[], WialonRemoteAPI | None],
+                 get_geocoder: Callable[[], Geocoder | None], info: dict) -> APIRouter:
     router = APIRouter(prefix=PREFIX, tags=["monitoring"])
     units_cache: dict = {"at": 0.0, "data": None}
 
@@ -108,8 +114,19 @@ def build_router(get_bridge: Callable[[], JimiBridge | None],
         allowed = {a["imei"]: a for a in store.allowed()}
         tags = store.tags()
         imeis = sorted(set(tags) | set(allowed) | set(summary) | set(b.devices))
-        return [device_view(b, i, now, tags.get(i, {}), summary.get(i, {}), allowed, positions.get(i))
-                for i in imeis]
+        views = [device_view(b, i, now, tags.get(i, {}), summary.get(i, {}), allowed, positions.get(i))
+                 for i in imeis]
+        add_addresses([v["position"] for v in views if v["position"]], queue=True)
+        return views
+
+    def add_addresses(points: list[dict], queue: bool) -> None:
+        """Set point["address"]: {"short", "full"} when known, None while being looked up."""
+        geo = get_geocoder()
+        located = [p for p in points if p.get("lat") is not None and p.get("lon") is not None]
+        if not geo or not located:
+            return
+        for p, a in zip(located, geo.lookup([(p["lat"], p["lon"]) for p in located], queue=queue)):
+            p["address"] = a
 
     @router.get("/overview")
     async def overview():
@@ -138,6 +155,8 @@ def build_router(get_bridge: Callable[[], JimiBridge | None],
             "max_pending_days": b.cfg.max_pending_days,
             "event_days": b.cfg.event_days,
             "liveness_problem": b.liveness_problem(),
+            "geocoder": ({"enabled": True, "pending": g.pending, "resolved": g.resolved, "last_error": g.last_error}
+                         if (g := get_geocoder()) else {"enabled": False}),
             **info,
             "totals": {
                 "tags": len(ours),
@@ -208,9 +227,22 @@ def build_router(get_bridge: Callable[[], JimiBridge | None],
                   if (not wanted_types or (p["pos_type"] or "unknown") in wanted_types)
                   and (not wanted_status or p["status"] in wanted_status)]
         shown = history.thin(points)
+        add_addresses(shown, queue=False)          # cached ones only; the dashboard asks for what it shows
         return {"imei": imei, "start": start_t, "end": end_t, "total": len(points),
                 "truncated": len(shown) < len(points), "available_types": available,
                 "stats": history.stats(points, start_t, end_t, tz), "points": shown}
+
+    @router.post("/places")
+    async def places(body: Places):
+        """Street addresses of positions, in the same order: {"short", "full"} when known,
+        null while being looked up (ask again in a few seconds)."""
+        geo = get_geocoder()
+        if not geo:
+            return {"enabled": False, "addresses": [None] * len(body.points), "pending": 0}
+        for lat, lon in body.points:
+            if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                raise HTTPException(422, "latitude or longitude out of range")
+        return {"enabled": True, "addresses": geo.lookup(body.points), "pending": geo.pending}
 
     @router.get("/throughput")
     async def throughput(hours: int = Query(24, ge=1, le=24 * 30)):

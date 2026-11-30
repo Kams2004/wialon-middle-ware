@@ -9,6 +9,7 @@ import type { PathMode } from "./TagMap";
 import { Card, LinkPill, Seg } from "./ui";
 import { bridge } from "@/lib/api";
 import { fmtFull, fmtN, span, toLocalInput } from "@/lib/format";
+import { addressOf, requestAddresses, seedAddresses, useAddresses } from "@/lib/places";
 import { POINT } from "@/lib/status";
 import type { Device, History, HistoryPoint, Position } from "@/lib/types";
 
@@ -69,6 +70,7 @@ export function RouteHistory({ device, onHistory, selectRef, others, onPickTag, 
     setLoading(true);
     bridge<History>(`monitor/api/tags/${device.imei}/history?${q}`).then((h) => {
       if (off) return;
+      seedAddresses(h.points);
       setData(h); setError(""); onHistory?.(h);
       // keep the same point selected across refreshes
       const i = selectedId.current == null ? -1 : h.points.findIndex((p) => p.id === selectedId.current);
@@ -116,9 +118,11 @@ export function RouteHistory({ device, onHistory, selectRef, others, onPickTag, 
     set(list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
   const exportCsv = () => {
-    const head = "n,time_utc,local_time,lat,lon,type,status,speed_kmh,received_utc,delivered_utc";
+    const head = "n,time_utc,local_time,lat,lon,address,type,status,speed_kmh,received_utc,delivered_utc";
+    const csvText = (v: string | null | undefined) => `"${(v ?? "").replace(/"/g, '""')}"`;
     const iso = (t: number | null) => (t ? new Date(t * 1000).toISOString() : "");
-    const rows = points.map((p, i) => [i + 1, iso(p.t), `"${fmtFull(p.t)}"`, p.lat, p.lon, p.pos_type ?? "", p.status,
+    const rows = points.map((p, i) => [i + 1, iso(p.t), csvText(fmtFull(p.t)), p.lat, p.lon,
+      csvText((p.address ?? addressOf(p.lat, p.lon))?.full), p.pos_type ?? "", p.status,
       p.speed ?? "", iso(p.rx), iso(p.sent_at)].join(","));
     const blob = new Blob([[head, ...rows].join("\n")], { type: "text/csv" });
     const a = document.createElement("a");
@@ -266,6 +270,15 @@ function PositionList({ points, selected, onSelect, newestFirst, setNewestFirst 
 
   const first = Math.max(0, Math.floor(scroll / ROW) - 6);
   const last = Math.min(n, Math.ceil((scroll + height) / ROW) + 6);
+  useAddresses();
+  // look up the addresses of the rows on screen (and of the selected point)
+  useEffect(() => {
+    const shown = Array.from({ length: Math.max(0, last - first) }, (_, k) => points[indexAt(first + k)]).filter(Boolean);
+    if (selected != null && points[selected]) shown.push(points[selected]);
+    const t = setTimeout(() => requestAddresses(shown), 200);       // not while scrolling fast
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [first, last, points, selected, newestFirst]);
 
   const onKey = (e: React.KeyboardEvent) => {
     if (!n || !["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
@@ -291,6 +304,8 @@ function PositionList({ points, selected, onSelect, newestFirst, setNewestFirst 
             const prev = points[i - 1];
             const st = POINT[p.status] ?? POINT.pending;
             const gap = prev ? p.t - prev.t : null;
+            const addr = p.address ?? addressOf(p.lat, p.lon);
+            const coords = `${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}`;
             return (
               <div key={p.id} id={`pt-${i}`} role="option" aria-selected={i === selected}
                 className={`prow${i === selected ? " on" : ""}${gap != null && gap >= 3600 ? " after-gap" : ""}`}
@@ -301,7 +316,9 @@ function PositionList({ points, selected, onSelect, newestFirst, setNewestFirst 
                   <span className="prow-sub">
                     <i className="dot" style={{ background: st.color }} title={st.label} />
                     {p.pos_type && <span className="type-tag">{p.pos_type}</span>}
-                    <span className="mono">{p.lat.toFixed(5)}, {p.lon.toFixed(5)}</span>
+                    {addr?.short
+                      ? <span className="prow-addr" title={`${addr.full ?? addr.short}\n${coords}`}>{addr.short}</span>
+                      : <span className={`mono${addr ? "" : " addr-wait"}`} title={addr ? "No street address here" : "Looking up the address…"}>{coords}</span>}
                   </span>
                 </span>
                 <span className={`prow-gap${gap != null && gap >= 3600 ? " long" : ""}`} title="Time since the previous position">

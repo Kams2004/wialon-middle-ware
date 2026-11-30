@@ -1,7 +1,11 @@
 export type Link = "linked" | "not_linked" | "unknown" | "not_allowed";
 export type Comm = "active" | "silent" | "never";
 
+/** a street address: `short` is null where the map knows no address */
+export interface Address { short: string | null; full: string | null }
+
 export interface Position {
+  address?: Address | null;     // undefined/null: not looked up yet
   t: number; lat: number; lon: number; speed: number | null; course: number | null;
   status: "pending" | "sent" | "rejected" | "expired"; pos_type: string | null;
   confidence: number | null; battery: number | null;

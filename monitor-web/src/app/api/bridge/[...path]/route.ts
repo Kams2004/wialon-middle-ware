@@ -11,7 +11,7 @@ const ALLOWED: Array<[string, RegExp]> = [
   ["GET", /^monitor\/api\/(overview|events|throughput|wialon\/units|me|users)$/],
   ["GET", new RegExp(`^monitor/api/tags/${IMEI}(/track|/history)?$`)],
   ["PUT", new RegExp(`^monitor/api/tags/${IMEI}/label$`)],
-  ["POST", /^monitor\/api\/(wialon\/check|reconcile|users)$/],
+  ["POST", /^monitor\/api\/(wialon\/check|reconcile|users|places)$/],
   ["PATCH", new RegExp(`^monitor/api/users/${USER}$`)],
   ["DELETE", new RegExp(`^monitor/api/users/${USER}$`)],
   ["POST", new RegExp(`^bridge/allowed/${IMEI}$`)],

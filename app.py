@@ -22,6 +22,7 @@ from wialon_ips import accounts, monitor
 from wialon_ips.accounts import need
 from wialon_ips.bridge import BridgeConfig, JimiBridge
 from wialon_ips.client import IPSError, IPSGateway
+from wialon_ips.geocode import Geocoder
 from wialon_ips.jimi import JimiClient
 from wialon_ips.protocol import Position
 from wialon_ips.remote_api import WialonAPIError, WialonRemoteAPI
@@ -66,6 +67,10 @@ class Settings(BaseSettings):
     bridge_link_check_hours: float = 6     # test each Tag's Wialon login this often
     monitor_admin_user: str = "admin"      # first dashboard account, created when there is none
     monitor_admin_password: str = ""       # its password (empty: admin1234, to change at first use)
+    geocoder_enabled: bool = True          # street addresses of positions (OpenStreetMap Nominatim)
+    geocoder_url: str = "https://nominatim.openstreetmap.org/reverse"
+    geocoder_language: str = "fr,en"
+    geocoder_email: str = ""               # optional contact sent with lookups (Nominatim's policy asks for one)
 
     @property
     def bridge_enabled(self) -> bool:
@@ -80,6 +85,7 @@ gateway = IPSGateway(settings.wialon_ips_host, settings.wialon_ips_port,
 api = WialonRemoteAPI(settings.wialon_token, settings.wialon_base_url) if settings.wialon_token else None
 bridge: JimiBridge | None = None
 users: Users | None = None
+geocoder: Geocoder | None = None
 DEFAULT_ADMIN_PASSWORD = "admin1234"
 
 
@@ -109,7 +115,7 @@ def _build_bridge() -> JimiBridge:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global bridge, users
+    global bridge, users, geocoder
     Path(settings.bridge_db_path).parent.mkdir(parents=True, exist_ok=True)
     users = Users(settings.bridge_db_path)
     gateway.start()
@@ -117,8 +123,14 @@ async def lifespan(_: FastAPI):
         bridge = _build_bridge()
         bridge.start()
         logging.getLogger(__name__).info("bridge started in %s mode", bridge.mode)
+        if settings.geocoder_enabled:
+            geocoder = Geocoder(bridge.store.db, settings.geocoder_url, settings.geocoder_language,
+                                settings.geocoder_email, journal=bridge.event)
+            geocoder.start()
     _first_admin()
     yield
+    if geocoder:
+        await geocoder.stop()
     if bridge:
         await bridge.stop()
         if bridge.jimi:
@@ -456,6 +468,6 @@ async def register_unit(r: UnitRegistration):
 
 app.include_router(accounts.build_router(lambda: users, _journal))
 app.include_router(monitor.build_router(
-    lambda: bridge, lambda: api,
+    lambda: bridge, lambda: api, lambda: geocoder,
     {"wialon_ips": f"{settings.wialon_ips_host}:{settings.wialon_ips_port}",
      "webhook_path": WEBHOOK_PATH}))

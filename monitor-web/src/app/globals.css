@@ -588,6 +588,14 @@ table.users select { height: 32px; }
 .prow-main b { font-size: 12.5px; font-weight: 620; }
 .prow-sub { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-2); min-width: 0; white-space: nowrap; overflow: hidden; }
 .prow-sub .dot { width: 8px; height: 8px; }
+.prow-addr { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 11.5px; }
+.addr-wait { animation: addr-wait 1.4s ease-in-out infinite; }
+@keyframes addr-wait { 50% { opacity: .45; } }
+.tag-addr { display: flex; align-items: center; gap: 4px; margin-top: 2px; font-size: 11.5px; color: var(--text-2);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+.tag-addr .icon { width: 12px; height: 12px; flex: none; color: var(--text-3); }
+.addr-line { font-weight: 600; }
+.tip-addr { font-weight: 600; color: var(--text); }
 .type-tag { padding: 0 5px; border-radius: 5px; background: var(--neutral-soft); font-weight: 650; font-size: 10px; letter-spacing: .03em; }
 .prow-gap { font-size: 11.5px; color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .prow-gap.long { color: var(--warn-ink); font-weight: 650; }

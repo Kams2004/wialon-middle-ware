@@ -77,6 +77,13 @@ yet; change its password under **Account**. Admins add people on the **Users** p
 and every change are in the activity log with the name of who did it. The bridge's `API_KEY`
 stays on the server: the dashboard calls the bridge's `/monitor/api/*` itself.
 
+**Street addresses.** Positions show a short street address ("Rue Joss, Bonanjo, Douala") on the
+overview, the Tag page, the positions list, map labels and the CSV export. The bridge looks them up
+with OpenStreetMap's Nominatim, within its usage policy: one request per second at most, only for
+positions someone is looking at, and every answer is kept in the database (positions within ~11 m
+share one address). `GEOCODER_*` in `.env` set the service, the language and an optional contact
+e-mail; `GEOCODER_ENABLED=false` turns it off.
+
 ## Safety nets
 
 - **Tag registry and Wialon link check.** Every Tag has a stored Wialon link state: *linked* (Wialon

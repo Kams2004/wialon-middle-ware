@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
+import { Icon } from "./Icon";
 import { Dot, ImeiText, LinkPill, useNow } from "./ui";
 import { ago, fmtN } from "@/lib/format";
 import { TONE_COLOR, deviceTone, needsAttention } from "@/lib/status";
@@ -49,6 +50,9 @@ export function TagList({ devices, selected, onPick }: { devices: Device[]; sele
               <div className="tag-main">
                 <div className="tag-name">{d.name}</div>
                 <ImeiText imei={d.imei} />
+                {d.position?.address?.short && (
+                  <div className="tag-addr" title={d.position.address.full ?? undefined}><Icon name="pin" />{d.position.address.short}</div>
+                )}
                 {(d.counts.received_24h > 0 || d.counts.pending > 0) && (
                   <div className="tag-meta">
                     {fmtN(d.counts.received_24h)} in · {fmtN(d.counts.sent_24h)} out · 24 h

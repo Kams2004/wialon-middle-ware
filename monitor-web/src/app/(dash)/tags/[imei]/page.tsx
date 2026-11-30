@@ -129,7 +129,9 @@ export default function TagPage() {
                 <F k="Seen via the Jimi API">{ago(d.jimi.seen_at)}</F>
               </> : <F k="Jimi API">{data.jimi_api ? "Not listed in the Jimi account" : "No Jimi API credentials"}</F>}
               <F k="Last point received">{d.communication.last_received_at ? `${fmtDateTime(d.communication.last_received_at)} · ${ago(d.communication.last_received_at)}` : "never"}</F>
-              {p && <F k="Last position"><code>{p.lat.toFixed(5)}, {p.lon.toFixed(5)}</code>{p.pos_type ? ` · ${p.pos_type}` : ""}</F>}
+              {p && <F k="Last position">
+                {p.address?.short && <span className="addr-line" title={p.address.full ?? undefined}>{p.address.short}<br /></span>}
+                <code>{p.lat.toFixed(5)}, {p.lon.toFixed(5)}</code>{p.pos_type ? ` · ${p.pos_type}` : ""}</F>}
             </dl>
           </Card>
           <Card title="Points">

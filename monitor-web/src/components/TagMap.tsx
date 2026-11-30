@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type * as Leaflet from "leaflet";
 import { bridge } from "@/lib/api";
 import { ago, fmtFull } from "@/lib/format";
+import { addressOf, useAddresses } from "@/lib/places";
 import { LINK, POINT, TONE_COLOR, deviceTone } from "@/lib/status";
 import type { Device, Position, WialonUnit } from "@/lib/types";
 
@@ -31,9 +32,15 @@ interface Props {
 
 export type PathMode = "full" | "progress" | "none";
 
+const addrLine = (lat: number, lon: number, given?: Position["address"]) => {
+  const a = given ?? addressOf(lat, lon);
+  return a?.short ? `<span class="tip-addr">${esc(a.short)}</span><br>` : "";
+};
+
+// built when the tooltip opens, so an address that arrived meanwhile is shown
 const pointTip = (p: Position) => {
   const s = POINT[p.status] ?? POINT.pending;
-  return `<b>${esc(fmtFull(p.t))}</b><br>${esc(s.label)}` + (p.pos_type ? ` · ${esc(p.pos_type)}` : "") +
+  return `<b>${esc(fmtFull(p.t))}</b><br>${addrLine(p.lat, p.lon, p.address)}${esc(s.label)}` + (p.pos_type ? ` · ${esc(p.pos_type)}` : "") +
     (p.speed != null ? ` · ${esc(p.speed)} km/h` : "") + `<br><span class="tip-coord">${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}</span>`;
 };
 
@@ -127,7 +134,7 @@ export default function TagMap({ devices, focus, track, onSelect, selected = nul
         });
         const tip = top && group.length > 1
           ? `<b>${group.length} Tags here</b><br>${group.map((g) => `${esc(g.name)} · ${esc(LINK[g.wialon.link].label)}`).join("<br>")}`
-          : `<b>${esc(d.name)}</b><br>${esc(LINK[d.wialon.link].label)} · last point ${esc(ago(p.t))}`;
+          : `<b>${esc(d.name)}</b><br>${addrLine(p.lat, p.lon, p.address)}${esc(LINK[d.wialon.link].label)} · last point ${esc(ago(p.t))}`;
         const mk = lib.marker([p.lat, p.lon], { icon, zIndexOffset: sel ? 1000 : top ? 500 : 0, riseOnHover: true })
           .bindTooltip(tip, { direction: "top", offset: [0, -10] }).addTo(ls.tags);
         if (onSelect) mk.on("click", () => onSelect(d.imei));
@@ -167,14 +174,14 @@ export default function TagMap({ devices, focus, track, onSelect, selected = nul
         lib.circleMarker([p.lat, p.lon], {
           renderer: ls.canvas, radius: 4.5, color: "#fff", weight: 1.5, fillColor: cssColor(s.color),
           fillOpacity: pathMode !== "progress" || i <= upto ? 1 : 0.45,
-        }).bindTooltip(pointTip(p), { direction: "top" }).on("click", () => pick.current?.(i)).addTo(ls.track);
+        }).bindTooltip(() => pointTip(p), { direction: "top" }).on("click", () => pick.current?.(i)).addTo(ls.track);
       });
     }
     const end = (cls: string, text: string, title: string, ll: [number, number], i: number) =>
       lib.marker(ll, {
         icon: lib.divIcon({ className: "", iconSize: [26, 26], iconAnchor: [13, 13], html: `<div class="route-end ${cls}">${text}</div>` }),
         zIndexOffset: 900, keyboard: false,
-      }).bindTooltip(`<b>${title}</b><br>${pointTip(track[i])}`, { direction: "top", offset: [0, -12] })
+      }).bindTooltip(() => `<b>${title}</b><br>${pointTip(track[i])}`, { direction: "top", offset: [0, -12] })
         .on("click", () => pick.current?.(i)).addTo(ls.track);
     end("start", "A", "Start of the period", latlngs[0], 0);
     if (latlngs.length > 1) end("finish", "B", "End of the period", latlngs[latlngs.length - 1], latlngs.length - 1);
@@ -190,6 +197,9 @@ export default function TagMap({ devices, focus, track, onSelect, selected = nul
   }, [trackKey, ready, focus, themeTick, upto, showPoints, pathMode]);
 
   // the selected point: a ring, its details, and the map moves to it
+  useAddresses();               // re-render when addresses arrive
+  const selAddr = selected != null && track?.[selected] ? addressOf(track[selected].lat, track[selected].lon)?.short ?? "" : "";
+  const moved = useRef<string>("");
   useEffect(() => {
     const lib = L.current, m = map.current, ls = layers.current;
     if (!ready || !lib || !m || !ls) return;
@@ -203,11 +213,15 @@ export default function TagMap({ devices, focus, track, onSelect, selected = nul
     }).addTo(ls.sel);
     lib.tooltip({ direction: "top", offset: [0, -16], permanent: true, className: "sel-tip" })
       .setLatLng(ll).setContent(`<span class="sel-n">#${selected! + 1}</span> ${pointTip(p)}`).addTo(ls.sel);
+    // move only when the selection changes, not when its address arrives
+    const moveKey = `${trackKey}:${selected}`;
+    if (moved.current === moveKey) return;
+    moved.current = moveKey;
     if (flyTo) m.flyTo(ll, Math.max(m.getZoom(), 17), { duration: 0.6 });        // a click: show exactly where
     else if (m.getZoom() < 15) m.setView(ll, 16);
     else if (!m.getBounds().pad(-0.15).contains(ll)) m.panTo(ll);              // replay: keep it in view
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected, trackKey, ready, themeTick]);
+  }, [selected, trackKey, ready, themeTick, selAddr]);
 
   return <div ref={el} className={`map ${className}`} role="region" aria-label="Map" />;
 }

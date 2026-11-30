@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { bridge } from "@/lib/api";
+import { seedAddresses } from "@/lib/places";
 import type { Overview } from "@/lib/types";
 
 export const REFRESH_MS = 15_000;
@@ -27,7 +28,9 @@ export function OverviewProvider({ children }: { children: React.ReactNode }) {
     if (busy.current) return;
     busy.current = true;
     try {
-      setData(await bridge<Overview>("monitor/api/overview"));
+      const o = await bridge<Overview>("monitor/api/overview");
+      seedAddresses(o.devices.flatMap((d) => (d.position ? [d.position] : [])));
+      setData(o);
       setError(null);
       setUpdatedAt(Date.now());
     } catch (e) {
