@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { Icon } from "@/components/Icon";
@@ -61,9 +62,13 @@ export default function TagsPage() {
           <h1>Tag registry</h1>
           <p className="muted">Every Tag the bridge knows: what Jimi reports, whether Wialon accepts it, and whether it communicates.</p>
         </div>
-        {can("operator") && <button className="btn btn-primary" disabled={!!checking} onClick={() => check()}>
-          <Icon name="link" />{checking === "*" ? "Checking Wialon…" : "Check all Wialon links"}
-        </button>}
+        <div className="head-actions">
+          <Link className="btn" href="/reports/jimi" title="Printable list of the Tags Jimi pushed"><Icon name="printer" />Pushed by Jimi</Link>
+          <Link className="btn" href="/reports/wialon" title="Printable list of the Tags whose positions Wialon accepted"><Icon name="printer" />Delivering to Wialon</Link>
+          {can("operator") && <button className="btn btn-primary" disabled={!!checking} onClick={() => check()}>
+            <Icon name="link" />{checking === "*" ? "Checking Wialon…" : "Check all Wialon links"}
+          </button>}
+        </div>
       </div>
 
       <div className="summary">

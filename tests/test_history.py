@@ -81,3 +81,24 @@ def test_thin_keeps_first_and_last():
     pts = [{"t": i} for i in range(100)]
     out = history.thin(pts, 10)
     assert len(out) == 10 and out[0]["t"] == 0 and out[-1]["t"] == 99
+
+
+def test_report_counts_what_jimi_pushed_and_wialon_accepted(client, bridge, now):
+    s = bridge.store
+    put(s, IMEI, now - 600)
+    put(s, IMEI, now - 300)
+    put(s, OTHER, now - 200)
+    put(s, "990901807700001", now - 100)                  # pushed but not on the allowlist
+    s.db.execute("UPDATE messages SET created_at = ?", (now - 60,))
+    first = s.history_rows(IMEI, 0, now)[0][0]
+    s.mark_sent([first])
+    s.allow(["990901807799999"], "manual")                # expected, never pushed
+    r = client.get("/monitor/api/report", params={"start": now - 3600, "end": now + 60}).json()
+    by = {t["imei"]: t for t in r["tags"]}
+    assert by[IMEI]["received"] == 2 and by[IMEI]["delivered"] == 1 and by[IMEI]["pending_now"] == 1
+    assert by[OTHER]["received"] == 1 and by[OTHER]["delivered"] == 0
+    assert by["990901807700001"]["received"] == 1 and not by["990901807700001"]["allowed"]
+    assert by["990901807799999"]["received"] == 0 and by["990901807799999"]["allowed"]
+    old = client.get("/monitor/api/report", params={"start": now - 7200, "end": now - 3600}).json()
+    assert all(t["received"] == 0 for t in old["tags"])
+    assert client.get("/monitor/api/report", params={"start": now, "end": now - 1}).status_code == 422

@@ -325,6 +325,24 @@ class Store:
                          "pending": pend, "sent": sent, "rejected": rej, "expired": exp}
         return out
 
+    def period_report(self, start: int, end: int) -> dict[str, dict]:
+        """Per IMEI, over [start, end]: points received from Jimi (by arrival time) and points
+        delivered to Wialon (by delivery time), with the first and last of each."""
+        out: dict[str, dict] = {}
+        for (imei, rx, first_rx, last_rx, tx, first_tx, last_tx, refused, pending) in self.db.execute(
+                "SELECT imei, sum(created_at BETWEEN :s AND :e), "
+                "min(CASE WHEN created_at BETWEEN :s AND :e THEN created_at END), "
+                "max(CASE WHEN created_at BETWEEN :s AND :e THEN created_at END), "
+                "sum(coalesce(sent_at, 0) BETWEEN :s AND :e), "
+                "min(CASE WHEN sent_at BETWEEN :s AND :e THEN sent_at END), "
+                "max(CASE WHEN sent_at BETWEEN :s AND :e THEN sent_at END), "
+                "sum(status='rejected' AND created_at BETWEEN :s AND :e), sum(status='pending') "
+                "FROM messages GROUP BY imei", {"s": start, "e": end}):
+            out[imei] = {"received": rx or 0, "first_received_at": first_rx, "last_received_at": last_rx,
+                         "delivered": tx or 0, "first_delivered_at": first_tx, "last_delivered_at": last_tx,
+                         "refused": refused or 0, "pending_now": pending or 0}
+        return out
+
     def last_positions(self) -> dict[str, dict]:
         """The newest stored position of every IMEI."""
         rows = self.db.execute(

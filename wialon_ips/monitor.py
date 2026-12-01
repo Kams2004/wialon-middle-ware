@@ -232,6 +232,33 @@ def build_router(get_bridge: Callable[[], JimiBridge | None],
                 "truncated": len(shown) < len(points), "available_types": available,
                 "stats": history.stats(points, start_t, end_t, tz), "points": shown}
 
+    @router.get("/report")
+    async def report(start: float | None = Query(None, description="Unix seconds; default 24 h before end"),
+                     end: float | None = Query(None, description="Unix seconds; default now")):
+        """Every known Tag with what Jimi pushed and what Wialon accepted over a period
+        (for the printable reports of the dashboard)."""
+        b = bridge()
+        end_t = int(end if end is not None else time.time())
+        start_t = int(start if start is not None else end_t - DAY)
+        if start_t >= end_t:
+            raise HTTPException(422, "start must be before end")
+        per = await asyncio.to_thread(b.store.period_report, start_t, end_t)
+        views = {d["imei"]: d for d in devices(b)}
+        rows = []
+        for imei in sorted(set(per) | set(views)):
+            v, p = views.get(imei), per.get(imei, {})
+            rows.append({
+                "imei": imei, "name": v["name"] if v else f"Tag {imei[-6:]}", "label": v["label"] if v else "",
+                "allowed": bool(v and v["allowed"]), "wialon_link": v["wialon"]["link"] if v else "unknown",
+                "received": p.get("received", 0), "first_received_at": p.get("first_received_at"),
+                "last_received_at": p.get("last_received_at"),
+                "delivered": p.get("delivered", 0), "first_delivered_at": p.get("first_delivered_at"),
+                "last_delivered_at": p.get("last_delivered_at"),
+                "refused": p.get("refused", 0), "pending_now": p.get("pending_now", 0),
+                "position": v["position"] if v else None,
+            })
+        return {"start": start_t, "end": end_t, "generated_at": time.time(), "tags": rows}
+
     @router.post("/places")
     async def places(body: Places):
         """Street addresses of positions, in the same order: {"short", "full"} when known,
