@@ -15,8 +15,9 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from .accounts import need
+from .users import actor
 from . import history
-from .bridge import JimiBridge
+from .bridge import AUTO_MODES, JimiBridge
 from .geocode import Geocoder
 from .remote_api import WialonRemoteAPI
 from .store import EVENT_KINDS, EVENT_LEVELS, LINKED, NOT_LINKED
@@ -31,6 +32,15 @@ class Label(BaseModel):
 
 class Places(BaseModel):
     points: list[tuple[float, float]] = Field(..., max_length=300, description="[[lat, lon], …]")
+
+
+class Imeis(BaseModel):
+    imeis: list[str] = Field(..., min_length=1, max_length=500)
+
+
+class AutoRule(BaseModel):
+    mode: str = Field(..., description="off | prefixes | all")
+    prefixes: list[str] = Field([], max_length=50, description="IMEI beginnings, 6-14 digits each")
 
 
 class LinkCheck(BaseModel):
@@ -258,6 +268,49 @@ def build_router(get_bridge: Callable[[], JimiBridge | None],
                 "position": v["position"] if v else None,
             })
         return {"start": start_t, "end": end_t, "generated_at": time.time(), "tags": rows}
+
+    @router.get("/allowlist")
+    async def allowlist():
+        """The automatic approval rule, the Tags waiting for approval and those marked "not ours"."""
+        b = bridge()
+        rule = b.auto_allow_rule()
+        tags = b.store.tags()
+        waiting = b.store.waiting_approval()
+        for w in waiting:
+            w["matches_rule"] = b.rule_matches(w["imei"], {**rule, "mode": "prefixes"}) is not None
+            w["jimi_name"] = (tags.get(w["imei"]) or {}).get("jimi_name")
+        return {"rule": rule, "suggested_prefixes": b.suggest_prefixes(a["imei"] for a in b.store.allowed()),
+                "waiting": waiting, "ignored": b.store.ignored()}
+
+    @router.put("/allowlist/rule", dependencies=[need("admin")])
+    async def set_rule(body: AutoRule):
+        if body.mode not in AUTO_MODES:
+            raise HTTPException(422, f"mode must be one of {', '.join(AUTO_MODES)}")
+        for p in body.prefixes:
+            if not (p.strip().isdigit() and 6 <= len(p.strip()) <= 14):
+                raise HTTPException(422, f"{p!r}: an IMEI range is 6 to 14 digits")
+        if body.mode == "prefixes" and not body.prefixes:
+            raise HTTPException(422, "give at least one IMEI range")
+        added = bridge().set_auto_allow(body.mode, body.prefixes)
+        return {"rule": bridge().auto_allow_rule(), "approved": added}
+
+    @router.post("/allowlist/approve", dependencies=[need("operator")])
+    async def approve(body: Imeis):
+        for i in body.imeis:
+            _valid_imei(i)
+        return {"approved": bridge().approve(body.imeis)}
+
+    @router.post("/allowlist/ignore", dependencies=[need("operator")])
+    async def ignore(body: Imeis):
+        for i in body.imeis:
+            _valid_imei(i)
+        by = (actor.get() or {}).get("username")
+        return {"ignored": bridge().ignore(body.imeis, by)}
+
+    @router.delete("/allowlist/ignore/{imei}", dependencies=[need("operator")])
+    async def unignore(imei: str):
+        _valid_imei(imei)
+        return {"restored": bridge().unignore(imei)}
 
     @router.post("/places")
     async def places(body: Places):

@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS allowed_imeis (
     source    TEXT NOT NULL,
     added_at  INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ignored_imeis (
+    imei     TEXT PRIMARY KEY,         -- pushed by Jimi but marked "not ours": never proposed or auto-approved
+    added_at INTEGER NOT NULL,
+    by       TEXT
+);
 CREATE TABLE IF NOT EXISTS kv (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -174,6 +179,33 @@ class Store:
         return [{"imei": i, "source": s, "added_at": datetime.fromtimestamp(t, timezone.utc).isoformat()}
                 for i, s, t in self.db.execute(
                     "SELECT imei, source, added_at FROM allowed_imeis ORDER BY imei")]
+
+    def ignore(self, imeis, by: str | None) -> int:
+        before = self.db.total_changes
+        now = int(time.time())
+        with self.db:
+            self.db.executemany("INSERT OR IGNORE INTO ignored_imeis(imei, added_at, by) VALUES (?, ?, ?)",
+                                [(i, now, by) for i in imeis])
+        return self.db.total_changes - before
+
+    def unignore(self, imei: str) -> bool:
+        return self.db.execute("DELETE FROM ignored_imeis WHERE imei=?", (imei,)).rowcount > 0
+
+    def ignored(self) -> list[dict]:
+        return [{"imei": i, "added_at": t, "by": b}
+                for i, t, b in self.db.execute("SELECT imei, added_at, by FROM ignored_imeis ORDER BY imei")]
+
+    def is_ignored(self, imei: str) -> bool:
+        return self.db.execute("SELECT 1 FROM ignored_imeis WHERE imei=?", (imei,)).fetchone() is not None
+
+    def waiting_approval(self) -> list[dict]:
+        """IMEIs Jimi pushed that are neither allowed nor marked "not ours", with what is stored for them."""
+        rows = self.db.execute(
+            "SELECT imei, min(created_at), max(created_at), count(*), sum(status='pending') FROM messages "
+            "WHERE imei NOT IN (SELECT imei FROM allowed_imeis) AND imei NOT IN (SELECT imei FROM ignored_imeis) "
+            "GROUP BY imei ORDER BY max(created_at) DESC").fetchall()
+        return [{"imei": i, "first_received_at": a, "last_received_at": b, "points": n, "pending": p or 0}
+                for i, a, b, n, p in rows]
 
     # ---------- messages ----------
 

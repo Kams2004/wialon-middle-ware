@@ -8,7 +8,10 @@ export const dynamic = "force-dynamic";
 const IMEI = "\\d{5,20}";
 const USER = "[a-z0-9][a-z0-9._-]{1,31}";
 const ALLOWED: Array<[string, RegExp]> = [
-  ["GET", /^monitor\/api\/(overview|events|throughput|wialon\/units|me|users|report)$/],
+  ["GET", /^monitor\/api\/(overview|events|throughput|wialon\/units|me|users|report|allowlist)$/],
+  ["PUT", /^monitor\/api\/allowlist\/rule$/],
+  ["POST", /^monitor\/api\/allowlist\/(approve|ignore)$/],
+  ["DELETE", new RegExp(`^monitor/api/allowlist/ignore/${IMEI}$`)],
   ["GET", new RegExp(`^monitor/api/tags/${IMEI}(/track|/history)?$`)],
   ["PUT", new RegExp(`^monitor/api/tags/${IMEI}/label$`)],
   ["POST", /^monitor\/api\/(wialon\/check|reconcile|users|places)$/],

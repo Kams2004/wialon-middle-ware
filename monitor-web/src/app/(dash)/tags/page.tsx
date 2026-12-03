@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
+import { ApprovalPanel } from "@/components/ApprovalPanel";
 import { Icon } from "@/components/Icon";
 import { LoadingState } from "@/components/Loading";
 import { useOverview } from "@/components/OverviewProvider";
@@ -70,6 +71,8 @@ export default function TagsPage() {
           </button>}
         </div>
       </div>
+
+      <ApprovalPanel />
 
       <div className="summary">
         {FILTERS.map((f) => {

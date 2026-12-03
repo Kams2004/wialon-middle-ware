@@ -47,6 +47,7 @@ log = logging.getLogger(__name__)
 POS_TYPES = {"1": "GPS", "2": "LBS", "3": "WIFI", "5": "BEACON"}
 MAX_TRACK_WINDOW = timedelta(days=7)
 MAX_AGE = timedelta(days=30)        # pushed points older than this are refused
+AUTO_MODES = ("off", "prefixes", "all")
 MAX_FUTURE = timedelta(days=1)      # ...and points this far in the future
 
 
@@ -238,6 +239,65 @@ class JimiBridge:
                        imei, {"source": source})
         return added
 
+    # ---------- automatic approval ----------
+    # Jimi's webhook carries no credentials, so "every IMEI that arrives" is only trusted when an
+    # admin chooses it; IMEI ranges (prefixes) limit automatic approval to our own Tag batches.
+
+    def auto_allow_rule(self) -> dict:
+        rule = self.store.get_json("auto_allow") or {}
+        mode = rule.get("mode") if rule.get("mode") in AUTO_MODES else "off"
+        return {"mode": mode, "prefixes": [p for p in rule.get("prefixes", []) if isinstance(p, str)]}
+
+    @staticmethod
+    def rule_matches(imei: str, rule: dict) -> str | None:
+        """Why this IMEI is approved automatically under `rule`, or None."""
+        if rule["mode"] == "all":
+            return "auto: every Tag Jimi pushes"
+        if rule["mode"] == "prefixes":
+            for p in rule["prefixes"]:
+                if imei.startswith(p):
+                    return f"auto: IMEI starts with {p}"
+        return None
+
+    def set_auto_allow(self, mode: str, prefixes: list[str]) -> list[str]:
+        """Change the rule and apply it to the Tags already waiting; returns the IMEIs approved now."""
+        prefixes = sorted({p.strip() for p in prefixes if p.strip()})
+        rule = {"mode": mode, "prefixes": prefixes}
+        self.store.set_json("auto_allow", rule)
+        what = {"off": "off: new Tags are approved by hand",
+                "prefixes": f"IMEIs starting with {', '.join(prefixes) or '(none)'}",
+                "all": "every Tag Jimi pushes"}[mode]
+        self.event("admin", "warning" if mode == "all" else "info", f"Automatic approval set to {what}")
+        added = []
+        for w in self.store.waiting_approval():
+            if (why := self.rule_matches(w["imei"], rule)) and self.allow_imei(w["imei"], why):
+                added.append(w["imei"])
+        return added
+
+    def approve(self, imeis: list[str]) -> list[str]:
+        return [i for i in imeis if self.allow_imei(i, "approved")]
+
+    def ignore(self, imeis: list[str], by: str | None) -> int:
+        n = self.store.ignore(imeis, by)
+        for i in imeis:
+            self.event("admin", "info", "Marked as not ours: kept, never sent, no longer proposed", i)
+        return n
+
+    def unignore(self, imei: str) -> bool:
+        done = self.store.unignore(imei)
+        if done:
+            self.event("admin", "info", "No longer marked as not ours: proposed for approval again", imei)
+        return done
+
+    @staticmethod
+    def suggest_prefixes(imeis) -> list[dict]:
+        """IMEI ranges (first 9 digits) shared by at least two of these Tags."""
+        counts: dict[str, int] = {}
+        for i in imeis:
+            if len(i) >= 12:
+                counts[i[:9]] = counts.get(i[:9], 0) + 1
+        return [{"prefix": p, "tags": n} for p, n in sorted(counts.items(), key=lambda x: -x[1]) if n >= 2]
+
     def disallow_imei(self, imei: str) -> bool:
         removed = self.store.disallow(imei)
         if removed:
@@ -366,11 +426,15 @@ class JimiBridge:
             by_imei.setdefault(imei, []).append(pos)
 
         accepted = 0
+        rule = self.auto_allow_rule() if by_imei else None
         for imei, positions in by_imei.items():
+            if (not self.store.is_allowed(imei) and rule["mode"] != "off" and not self.store.is_ignored(imei)
+                    and (why := self.rule_matches(imei, rule))):
+                self.allow_imei(imei, why)              # journaled; the sender is woken
             if not self.store.is_allowed(imei) and imei not in self._warned_unknown:
                 self._warned_unknown.add(imei)
-                self.event("webhook", "warning", "Push for an IMEI that is not on the allowlist: "
-                           "kept but not sent to Wialon", imei, coalesce=86400)
+                self.event("webhook", "warning", "New Tag pushed by Jimi, not on the allowlist: kept, "
+                           "waiting for approval on the Tags page", imei, coalesce=86400)
                 log.warning("push for IMEI %s, which is not on the allowlist: kept but NOT sent "
                             "to Wialon (add it with scripts/allow-imei.sh if it is one of our Tags)",
                             imei)

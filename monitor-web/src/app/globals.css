@@ -740,6 +740,38 @@ table.users select { height: 32px; }
   .brand-mark { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
 
+/* ---------- approval of new Tags ---------- */
+.approval-card { border-color: color-mix(in srgb, var(--warn) 55%, var(--border)); }
+.approval-card .card-head h2 { gap: 9px; }
+.approval-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 4px var(--warn-soft); }
+.rule-bar { display: inline-flex; align-items: center; gap: 8px; padding: 5px 6px 5px 11px; border-radius: 10px;
+  background: var(--neutral-soft); font-size: 12.5px; color: var(--text-2); flex-wrap: wrap; }
+.rule-bar b { color: var(--text); font-weight: 620; }
+.rule-bar .icon { width: 15px; height: 15px; }
+.rule-bar.mode-prefixes .icon, .rule-bar.mode-all .icon { color: var(--good-ink); }
+.approval-quiet { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--border); color: var(--text-2); font-size: 13px; }
+.approval-quiet > .icon { color: var(--good-ink); }
+.approval-quiet .rule-bar { margin-left: auto; }
+.approval-table tbody tr { cursor: pointer; }
+.approval-table tr.picked td { background: var(--accent-soft); }
+.check-col { width: 1%; }
+.check-col input { accent-color: var(--accent); width: 16px; height: 16px; }
+.type-tag.in-range { margin-left: 8px; background: var(--good-soft); color: var(--good-ink); }
+.approval-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px 18px 16px; border-top: 1px solid var(--border); }
+.approval-actions .muted { margin-left: auto; }
+.ignored-bar { font-size: 12.5px; }
+.ignored-bar ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
+.ignored-bar li { display: flex; align-items: center; gap: 10px; }
+.link-btn { border: 0; background: none; padding: 0 6px 0 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; }
+.link-btn:hover { text-decoration: underline; }
+.modal-wide { width: min(620px, calc(100vw - 24px)); }
+.prefix-box { display: grid; gap: 8px; padding: 10px 12px 12px 36px; }
+.prefix-box .chip button { border: 0; background: none; padding: 0; margin-left: 2px; color: inherit; cursor: pointer; display: grid; }
+.prefix-box .chip .icon { width: 12px; height: 12px; }
+.rec { font-style: normal; font-size: 10.5px; font-weight: 700; margin-left: 6px; padding: 1px 6px; border-radius: 6px;
+  background: var(--good-soft); color: var(--good-ink); }
+
 /* ---------- responsive ---------- */
 @media (max-width: 1400px) {
   .kpis, .summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
